@@ -644,7 +644,7 @@
     const commercial = ctx.env === 'commercial' || ctx.allCommercial === true || hostAllowed(host, ctx.commercialHosts);
     // ADR 0007: url chosen and the URL not commercial, by its step and by its own host: the real host,
     // and the path, query and fragment as written but for keywords (K2), which are masked part by part.
-    if (!commercial && ctx.reveal?.url === true && !ALIAS_HOST.test(host)) return revealedUrl(url, host, ctx);
+    if (!commercial && ctx.reveal?.url === true && !ALIAS_HOST.test(host)) return revealedUrl(url, host, raw, ctx);
     let origin;
     // The origin of the normalized host, so "example.com." and "example.com" are one site (U4; review R24).
     const port = url.port ? `:${url.port}` : '';
@@ -717,32 +717,46 @@
     return { url: runs, kinds, origin };
   }
 
-  /** A URL kept as written (ADR 0007): what scrubUrl returns, with only keywords masked, and its U1 limit. */
-  function revealedUrl(url, host, ctx) {
+  /**
+   * A URL kept as written (ADR 0007): what scrubUrl returns, keywords (K2) masked wherever they are, and its
+   * U1 limit. A host with a keyword in it, as written or as parsed (Punycode), is not kept: it gets its alias,
+   * as without url. In the path, query and fragment only the keyword itself is masked, the rest stays.
+   */
+  function revealedUrl(url, host, raw, ctx) {
     const kinds = [];
-    const origin = `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}`;
-    // Each part of the URL as the parser writes it; a part with a keyword in it (decoded) is masked whole.
-    const part = (raw, decoded = decodeDeep(raw).text) => {
-      if (scrubText(decoded, { keywords: ctx.keywords, keepPatterns: true, keepUrl: () => true }).kinds.length) {
-        kinds.push('keyword');
-        return redaction('masked');
-      }
-      // The parser leaves [ and ] as they are; encoded, a page's "[[secret]]" never reads as ours (K1).
-      return raw.replace(/\[/g, '%5B').replace(/\]/g, '%5D');
+    const port = url.port ? `:${url.port}` : '';
+    const hasKeyword = (text) => scrubText(text, { keywords: ctx.keywords, keepPatterns: true, keepUrl: () => true }).kinds.length > 0;
+    const writtenHost = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@]*@)?([^/?#:]*)/i.exec(String(raw))?.[1] || '';
+    let origin = `${url.protocol}//${host}${port}`;
+    if (hasKeyword(host) || hasKeyword(decodeDeep(writtenHost).text)) {
+      const alias = aliasFor(`${url.protocol}//${host}${port}`, ctx.aliases || {});
+      if (!alias) return { url: [{ redacted: 'url', as: 'invalid' }], kinds: ['url', 'host'], untracked: true };
+      origin = `${url.protocol}//${alias}`;
+      kinds.push('host');
+    }
+    // A part as the parser writes it; with a keyword in it (decoded), the keyword alone becomes a masked part
+    // and the rest is written again encoded. The parser leaves [ and ] as they are; encoded, a page's
+    // "[[secret]]" never reads as ours (K1).
+    const part = (written) => {
+      const decoded = decodeDeep(written).text;
+      const r = scrubText(decoded, { keywords: ctx.keywords, keepPatterns: true, keepUrl: () => true });
+      if (!r.kinds.length) return [written.replace(/\[/g, '%5B').replace(/\]/g, '%5D')];
+      kinds.push(...r.kinds);
+      return r.runs.map((p) => (typeof p === 'string' ? encodeURI(p).replace(/[#&]/g, encodeURIComponent) : p));
     };
     const parts = [origin];
     url.pathname.split('/').forEach((seg, i) => {
       if (i > 0) parts.push('/');
-      if (seg) parts.push(part(seg));
+      if (seg) parts.push(...part(seg));
     });
     if (url.search) {
       parts.push('?');
       url.search.slice(1).split('&').forEach((pair, i) => {
         if (i > 0) parts.push('&');
-        if (pair) parts.push(part(pair));
+        if (pair) parts.push(...part(pair));
       });
     }
-    if (url.hash) parts.push('#', part(url.hash.slice(1)));
+    if (url.hash) parts.push('#', ...part(url.hash.slice(1)));
     const runs = joinRuns(parts);
     if ([...renderRuns(runs)].length > LIMITS.url) return { url: [{ redacted: 'url', as: 'long' }], kinds: [...kinds, 'url'], origin };
     return { url: runs, kinds, origin };

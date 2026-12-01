@@ -552,6 +552,9 @@ test('a URL in a kept text follows url: kept only when chosen, http(s), without 
   assert.equal(text('see https://shop.example.com/a?b=1', { url: true, input: true }), 'see [[masked]]');
   assert.equal(text('see https://u:p@beta.example.test/', { url: true }), 'see [[masked]]');
   assert.equal(text('run javascript:alert(1)', { url: true, input: true }), 'run [[masked]]');
+  assert.equal(text('see //beta.example.test/a/12345', { url: true }), 'see //beta.example.test/a/12345');
+  assert.equal(text('see //shop.example.com/a/12345', { url: true }), 'see [[masked]]');
+  assert.equal(text('see https://shop.example.com./a', { url: true, input: true }), 'see [[masked]]');
   // The outer value first: a password not chosen is redacted whole, whatever URL is in it.
   assert.equal(valueOf('https://beta.example.test/reset', { type: 'password' }, opts({ url: true })).treatment, 'redacted');
 });
@@ -559,7 +562,15 @@ test('a URL in a kept text follows url: kept only when chosen, http(s), without 
 test('a URL is kept as written when url is chosen: the real host, its path, query and fragment, keywords masked (ADR 0007)', () => {
   const ctx = (extra) => ({ aliases: {}, keywords: ['Acme'], commercialHosts: ['shop.example.com'], reveal: { url: true }, ...extra });
   assert.equal(urlOf('https://beta.example.test/users/12345?token=abc&x=1#/edit/9', ctx()).url, 'https://beta.example.test/users/12345?token=abc&x=1#/edit/9');
-  assert.equal(urlOf('https://beta.example.test/Acme/1?team=Acme', ctx()).url, 'https://beta.example.test/[[masked]]/1?[[masked]]');
+  assert.equal(urlOf('https://beta.example.test/Acme/1?team=Acme', ctx()).url, 'https://beta.example.test/[[masked]]/1?team=[[masked]]');
+  assert.equal(urlOf('https://beta.example.test/beforeAcmeAfter?team=xAcmeY#tabAcme', ctx()).url, 'https://beta.example.test/before[[masked]]After?team=x[[masked]]Y#tab[[masked]]');
+  // A keyword in the host: not kept, its alias as without url; the rest of the URL is kept.
+  assert.equal(urlOf('https://acme.example.test/a/12345', ctx()).url, 'https://site-1.invalid/a/12345');
+  assert.equal(urlOf('https://例え.test/a', ctx({ keywords: ['例え'] })).url, 'https://site-1.invalid/a');
+  // A page's [[ never reads as a masked part (K1); an alias-shaped host is not recorded (U4).
+  assert.equal(urlOf('https://beta.example.test/[[secret]]?q=[[v]]#[[x]]', ctx()).url, 'https://beta.example.test/%5B%5Bsecret%5D%5D?q=%5B%5Bv%5D%5D#%5B%5Bx%5D%5D');
+  assert.equal(urlOf('https://site-3.invalid/a', ctx()).url, '[[url:invalid]]');
+  assert.equal(urlOf('https://shop.example.com./a/12345', ctx()).url, 'https://site-1.invalid/a/[[id]]');
   assert.equal(urlOf('https://user:pw@beta.example.test/a', ctx()).url, 'https://beta.example.test/a');
   // A commercial host, by the step or by its own name: the usual masking and an alias.
   assert.equal(urlOf('https://shop.example.com/users/12345', ctx()).url, 'https://site-1.invalid/users/[[id]]');
