@@ -241,7 +241,12 @@
           if (rule.accept && !rule.accept(m[0], m)) continue;
           // What follows the match is told too: a match that stops short of the whole URL ("//u" of
           // "//u:p@host/") is never kept.
-          if (rule.url && opts.keepUrl?.(m[0], part.slice(m.index + m[0].length))) continue;
+          if (rule.url && opts.keepUrl?.(m[0], part.slice(m.index + m[0].length))) {
+            // Kept whole: held apart so no rule after this one takes a piece of it (ADR 0007).
+            out.push(part.slice(last, m.index), { keptUrl: m[0] });
+            last = m.index + m[0].length;
+            continue;
+          }
           kinds.push(rule.kind);
           // A rule may keep the words before the value ("token=" in "token=abcd").
           out.push(part.slice(last, m.index), rule.keep ? rule.keep(...m) : '', redaction(rule.mark || rule.kind), rule.after ? rule.after(...m) : '');
@@ -251,6 +256,9 @@
         return out;
       });
     }
+
+    // A URL kept above is text again, for the keywords: they apply to it like to any other text (K2).
+    runs = joinRuns(runs.map((p) => (p && typeof p === 'object' && typeof p.keptUrl === 'string' ? p.keptUrl : p)));
 
     // Keywords in what the patterns left (the strings), never across a masked part.
     const keywords = keywordPattern(opts.keywords);

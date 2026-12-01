@@ -551,6 +551,11 @@ test('a URL in a kept text follows url: kept only when chosen, http(s), without 
   assert.equal(text('see https://beta.example.test/a/12345?token=x', { input: true }), 'see [[masked]]');
   assert.equal(text('see https://shop.example.com/a?b=1', { url: true, input: true }), 'see [[masked]]');
   assert.equal(text('see https://u:p@beta.example.test/', { url: true }), 'see [[masked]]');
+  // A kept URL is kept whole: no pattern after it takes a piece of it; outside it the patterns apply.
+  assert.equal(text('see https://beta.example.test/profile/alice@example.com and 090-1234-5678', { url: true }),
+    'see https://beta.example.test/profile/alice@example.com and [[phone]]');
+  assert.equal(text('call https://beta.example.test/call/090-1234-5678', { url: true }), 'call https://beta.example.test/call/090-1234-5678');
+  assert.equal(S.renderRuns(S.scrubText('https://beta.example.test/Acme/1', { keywords: ['Acme'], keepUrl: () => true }).runs), 'https://beta.example.test/[[masked]]/1');
   // Protocol-relative with user:pass@ or user@: its match stops before them, and is not kept.
   for (const raw of ['//u:p@beta.example.test/a/12345', '//u@beta.example.test/a']) {
     for (const reveal of [{ url: true }, { url: true, input: true }]) {
