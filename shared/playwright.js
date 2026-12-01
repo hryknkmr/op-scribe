@@ -189,7 +189,7 @@
     }
     if (allowed && v.treatment === 'length' && v.length === 0) return lit('');
     used.add('value');
-    let what = D.humanize(D.display(v, at)) || '伏せた値';
+    let what = D.humanize(D.display(v, context, step.env)) || '伏せた値';
     if (allowed && v.treatment === 'kept') what = plain(v.text) === null ? '記録では一部を伏せた値' : '記録では途中で切れている値';
     return `value(${lit(`OPSCRIBE_VALUE_${n}`)}, ${lit(what)})`;
   }

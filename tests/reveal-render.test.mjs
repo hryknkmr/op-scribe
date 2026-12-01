@@ -10,6 +10,10 @@ const D = require('../shared/describe.js');
 const P = require('../shared/payload.js');
 const F = require('../shared/formats.js');
 const PW = require('../shared/playwright.js');
+const R = require('../shared/record.js');
+
+// The worker's own policy is one of the two makers of a checked context (limits.js).
+const checked = (chosen) => R.contextOf(R.policyOf({}, chosen));
 
 const T0 = '2026-12-01T01:00:00.000Z';
 const T1 = '2026-12-01T01:05:00.000Z';
@@ -58,7 +62,7 @@ test('a plain object is no context: a recording\'s policy or a forged reveal sho
 });
 
 test('a checked context shows what it reveals on a standard step, in every renderer', () => {
-  const context = L.checkedContext({ secret: true });
+  const context = checked({ secret: true });
   const rec = recordingOf([secretStep()]);
   const [sentence, gherkin, markdown, tickets, session, draft] = outputs(rec, context);
   assert.match(sentence, /「s3cret-word」 を入力する/);
@@ -74,20 +78,20 @@ test('a checked context shows what it reveals on a standard step, in every rende
 
 test('a checked context shows only its own categories', () => {
   const rec = recordingOf([secretStep(), piiStep()]);
-  const input = L.checkedContext({ input: true });
+  const input = checked({ input: true });
   const gherkin = D.toGherkin(rec, { context: input });
   assert.match(gherkin, /user@example\.com/);
   assert.doesNotMatch(gherkin, /s3cret-word/);
-  const secret = L.checkedContext({ secret: true });
+  const secret = checked({ secret: true });
   assert.doesNotMatch(D.toGherkin(rec, { context: secret }), /user@example\.com/);
   // url and text reveal no typed value.
-  for (const text of outputs(rec, L.checkedContext({ url: true, text: true }))) assert.doesNotMatch(text, /s3cret-word|user@example\.com/);
+  for (const text of outputs(rec, checked({ url: true, text: true }))) assert.doesNotMatch(text, /s3cret-word|user@example\.com/);
   // A non-boolean true is not true.
-  for (const text of outputs(rec, L.checkedContext({ secret: 'yes', input: 1 }))) assert.doesNotMatch(text, /s3cret-word|user@example\.com/);
+  for (const text of outputs(rec, checked({ secret: 'yes', input: 1 }))) assert.doesNotMatch(text, /s3cret-word|user@example\.com/);
 });
 
 test('a commercial step shows nothing, whatever the context reveals', () => {
-  const context = L.checkedContext({ secret: true, input: true, url: true, text: true });
+  const context = checked({ secret: true, input: true, url: true, text: true });
   for (const step of [secretStep('commercial'), piiStep('commercial')]) {
     for (const text of outputs(recordingOf([step]), context)) assert.doesNotMatch(text, /s3cret-word|user@example\.com/);
   }
@@ -97,7 +101,7 @@ test('a commercial step shows nothing, whatever the context reveals', () => {
 });
 
 test('a checked context cannot be changed after it is made', () => {
-  const context = L.checkedContext({ secret: false });
+  const context = checked({ secret: false });
   assert.throws(() => { context.reveal.secret = true; }, TypeError);
   assert.throws(() => { context.reveal = { secret: true }; }, TypeError);
   assert.equal(D.describeStep(secretStep(), context).includes('s3cret-word'), false);
@@ -123,4 +127,28 @@ test('a checked v5 payload gives a context that reveals nothing, and the formats
   const bad = P.checkedContextOf({ ...payload, schema: 'nope' });
   assert.ok(bad.problems.length);
   assert.equal(bad.context, undefined);
+});
+
+test('no other code can make a checked context', () => {
+  assert.equal(L.checkedContext, undefined);
+  // Both makers were claimed as payload.js and record.js loaded; no third exists.
+  for (const name of ['payload', 'policy', 'other']) assert.throws(() => L.claimContextMaker(name), /claimed twice or unknown/);
+  // A policy that policyOf did not make here has none: read back from storage, copied or written by hand.
+  const policy = R.policyOf({}, { secret: true });
+  assert.notEqual(R.contextOf(policy), undefined);
+  for (const other of [JSON.parse(JSON.stringify(policy)), { ...policy }, { reveal: { secret: true } }, null, 'policy']) {
+    assert.equal(R.contextOf(other), undefined);
+  }
+});
+
+test('display and displayArgs take a checked context and an environment, never a step context of their own', () => {
+  const value = { treatment: 'kept', field: 'secret', text: ['s3cret-word'] };
+  const forged = { env: 'standard', reveal: { secret: true } };
+  assert.equal(D.display(value, forged), '[[v]]');
+  assert.equal(D.display(value, forged, 'standard'), '[[v]]');
+  assert.equal(D.display(value, undefined, 'standard'), '[[v]]');
+  const context = checked({ secret: true });
+  assert.equal(D.display(value, context, 'standard'), 's3cret-word');
+  assert.equal(D.display(value, context, 'commercial'), '[[v]]');
+  assert.equal(D.display(value, context), '[[v]]');
 });

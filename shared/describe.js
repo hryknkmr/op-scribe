@@ -40,11 +40,12 @@
    * A typed value (ADR 0003) as text. The only place placeholders are made.
    *   { treatment: 'length', kind: 'text', length: 12 } → [[text:12]]
    *   { treatment: 'redacted', kind: 'email' }           → [[email]]
-   * at: what stepContext() gave for the value's step (ADR 0007); without it, a secret or personal
-   * value kept is never shown as itself.
+   * context, env: a checked context (limits.js) and the environment of the value's step (ADR 0007);
+   * without a checked context, a secret or personal value kept is never shown as itself.
    */
-  function display(value, at) {
+  function display(value, context, env) {
     if (!value || typeof value !== 'object') return '';
+    const at = stepContext(context, env);
     // A typed value that may not exist (TYPED_SCHEMA) is never rendered as what it claims.
     if (!typedAllowed(value.treatment, value.field, value.kind, at)) return '[[v]]';
     switch (value.treatment) {
@@ -58,12 +59,12 @@
   const isTyped = (node) => Boolean(node && typeof node === 'object' && typeof node.treatment === 'string');
 
   /** WebMCP arguments with each typed leaf rendered: kept numbers stay numbers. */
-  function displayArgs(node, at) {
+  function displayArgs(node, context, env) {
     if (node === null || typeof node !== 'object') return node;
     // Each string is one line before JSON.stringify, which would write a line break as "\n" (E7).
-    if (isTyped(node)) return node.treatment === 'kept' && typeof node.number === 'number' ? node.number : line(display(node, at));
-    if (Array.isArray(node)) return node.map((v) => displayArgs(v, at));
-    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, displayArgs(v, at)]));
+    if (isTyped(node)) return node.treatment === 'kept' && typeof node.number === 'number' ? node.number : line(display(node, context, env));
+    if (Array.isArray(node)) return node.map((v) => displayArgs(v, context, env));
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, displayArgs(v, context, env)]));
   }
 
   /** Every typed value in a step: the input value and each WebMCP argument. */
@@ -190,28 +191,27 @@
   }
 
   function sentenceOf(step, context) {
-    const at = stepContext(context, step.env);
     switch (step.type) {
       case 'navigate':
         return `${txt(step.url)} を開く`;
       case 'click':
         return `${targetText(step.target)}をクリックする`;
       case 'input':
-        return display(step.value, at) === '' || (step.value?.treatment === 'length' && step.value.length === 0)
+        return display(step.value, context, step.env) === '' || (step.value?.treatment === 'length' && step.value.length === 0)
           ? `${targetText(step.target)}を空にする`
-          : `${targetText(step.target)}に ${quote(display(step.value, at))} を入力する`;
+          : `${targetText(step.target)}に ${quote(display(step.value, context, step.env))} を入力する`;
       case 'select':
-        return `${targetText(step.target)}で ${quote(display(step.value, at))} を選択する`;
+        return `${targetText(step.target)}で ${quote(display(step.value, context, step.env))} を選択する`;
       case 'check':
         return step.checked
           ? `${targetText(step.target)}をオンにする`
           : `${targetText(step.target)}をオフにする`;
       case 'upload':
-        return `${targetText(step.target)}に ${display(step.value, at)} をアップロードする`;
+        return `${targetText(step.target)}に ${display(step.value, context, step.env)} をアップロードする`;
       case 'key':
         return step.target ? `${targetText(step.target)}で ${step.key} キーを押す` : `${step.key} キーを押す`;
       case 'tool': {
-        const json = step.args && typeof step.args === 'object' ? JSON.stringify(displayArgs(step.args, at)) : '';
+        const json = step.args && typeof step.args === 'object' ? JSON.stringify(displayArgs(step.args, context, step.env)) : '';
         // The sentence shows the arguments up to argsInSentence; the Gherkin table keeps them all.
         const args = ellipsize(json, LIMITS.argsInSentence);
         return `WebMCP ツール「${txt(step.tool)}」を実行する${args && args !== '{}' ? `（引数: ${args}）` : ''}${step.ok === false ? '（失敗）' : ''}`;
@@ -355,7 +355,6 @@
    * Gherkin while carrying what plain step text cannot.
    */
   function attributesOf(step, context) {
-    const at = stepContext(context, step.env);
     const rows = [];
     const add = (key, value) => {
       if (value !== undefined && value !== null && value !== '') rows.push([key, typeof value === 'string' ? value : JSON.stringify(value)]);
@@ -369,13 +368,13 @@
       add('selector', step.target.selector);
       add('href', txt(step.target.href));
     }
-    if (step.value !== undefined) add('value', display(step.value, at));
+    if (step.value !== undefined) add('value', display(step.value, context, step.env));
     add('checked', step.checked);
     add('key', step.key);
     add('tool', txt(step.tool));
     add('level', step.level);
     add('notice', txt(step.notice));
-    if (step.args !== undefined) add('args', displayArgs(step.args, at));
+    if (step.args !== undefined) add('args', displayArgs(step.args, context, step.env));
     // Every step says where it came from: the person (user), the page (agent) or either (unknown) (W7).
     add('source', step.source);
     return rows;
