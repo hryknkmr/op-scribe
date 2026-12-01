@@ -16,7 +16,7 @@ importScripts('shared/limits.js', 'shared/sanitize.js', 'shared/describe.js', 's
 const { cleanLine, scrubUrl, defaults } = self.OpScribeSanitize;
 const { LIMITS, renderRuns } = self.OpScribeLimits;
 const { humanize } = self.OpScribeDescribe;
-const { policyOf, revealsAny, envOf, addStep, fitRecord, guardReply, webmcpReply, setVerdict, setRecordingText, endAt, countKinds, usageOf, USAGE_RESERVE_BYTES } = self.OpScribeRecord;
+const { policyOf, revealsAny, envOf, addStep, fitRecord, guardReply, webmcpReply, setVerdict, setRecordingText, endAt, redactionsOf, usageOf, USAGE_RESERVE_BYTES } = self.OpScribeRecord;
 
 const REC_KEY = 'opsRecording';
 const SETTINGS_KEY = 'opsSettings';
@@ -78,7 +78,11 @@ function mutate(fn) {
       // How full it is (ADR 0006) is decided here only, once the save fits with room for it: a usage
       // set before this fitRecord could count steps it drops.
       delete result.save.usage;
+      // What was redacted is counted from the recording as saved, again after the fit drops steps: the count
+      // only goes down then, so the fitted recording still fits (M1, ADR 0007).
+      result.save.redactions = redactionsOf(result.save);
       fitRecord(result.save, USAGE_RESERVE_BYTES);
+      result.save.redactions = redactionsOf(result.save);
       result.save.usage = usageOf(result.save);
       try {
         await chrome.storage.session.set({ [REC_KEY]: result.save });
@@ -527,12 +531,8 @@ async function handle(message, sender) {
         if (!site) return { reply: { ok: true } };
         // The payload holds tools for at most toolList sites (row W6).
         if (!Object.hasOwn(rec.webmcpTools, site) && Object.keys(rec.webmcpTools).length >= LIMITS.toolList) return { reply: { ok: true } };
-        // What masking the names needed is counted like any other field of the recording (M1).
-        rec.webmcpTools[site] = (Array.isArray(detail.names) ? detail.names : []).slice(0, LIMITS.toolList).map((n) => {
-          const r = cleanLine(n, { keywords: settings.keywords, maxLength: LIMITS.tool });
-          countKinds(rec, r.kinds);
-          return r.runs;
-        });
+        rec.webmcpTools[site] = (Array.isArray(detail.names) ? detail.names : []).slice(0, LIMITS.toolList)
+          .map((n) => cleanLine(n, { keywords: settings.keywords, maxLength: LIMITS.tool }).runs);
         return { save: rec, reply: { ok: true } };
       }
       if (type === 'WEBMCP_REQUEST') return webmcpRequest(rec, sender, detail);

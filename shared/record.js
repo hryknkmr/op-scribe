@@ -69,11 +69,8 @@
    * A typed value from the content script, checked and masked again. Anything
    * that is not a well-formed typed value is redacted, never kept.
    */
-  function cleanValue(value, env, settings, kinds, field = null, keep = {}) {
-    const fail = (f) => {
-      kinds.push('v');
-      return f === 'file' ? typed.file(0) : typed.redacted(f, 'v');
-    };
+  function cleanValue(value, env, settings, field = null, keep = {}) {
+    const fail = (f) => (f === 'file' ? typed.file(0) : typed.redacted(f, 'v'));
     if (!value || typeof value !== 'object' || typeof value.treatment !== 'string') return fail(field || 'text');
     const f = field || (FIELDS.has(value.field) ? value.field : 'text');
     // Only a field and kind the masking makes (TYPED_SCHEMA); anything else is redacted.
@@ -97,20 +94,16 @@
         // A secret or personal value is here only when typedAllowed let it be (ADR 0007): kept with its patterns.
         const revealed = f === 'secret' || f === 'pii';
         // Runs (#28): each string masked again, each masked part kept if it is one the masking makes.
-        const found = [];
         const runs = scrubRuns(value.text, {
           keywords: settings.keywords,
           maxLength: revealed ? LIMITS.revealedKept[f] : KEPT_LIMIT[f],
           keepPatterns: revealed || keep.reveal?.input === true,
           keepUrl: keep.keepUrl
-        }, found);
+        });
         if (!runs) return fail(f);
         if (!runs.length && env === 'commercial' && (f === 'text' || f === 'arg')) return typed.length(f, 'text', '');
         if (!runs.length) return typed.kept(f, []);
         if (env === 'commercial' && (f === 'text' || f === 'arg')) return fail(f);
-        // The content script sends no kinds for arguments: count every masked part the text holds,
-        // the ones masked there and here alike (M1). Field values come with their kinds (valueKinds).
-        kinds.push(...(f === 'arg' ? runKinds(runs) : found));
         return typed.kept(f, runs);
       }
       default:
@@ -123,35 +116,18 @@
    * the same limits, and a credential or personal key redacts its whole
    * subtree, whatever arrives. Typed leaves are checked again.
    */
-  function cleanArgs(node, env, settings, kinds, keep) {
+  function cleanArgs(node, env, settings, keep) {
     return walkArgs(node, {
       keywords: settings.keywords,
       isLeaf: (n) => n === null || typeof n !== 'object' || typeof n.treatment === 'string',
       leaf: (n, masked) => {
         if (n === null || typeof n === 'boolean') return n;
-        // Redacted and length-only values are counted once, by countArgs; here only what
-        // masking found inside kept text.
-        if (n && typeof n === 'object') {
-          const found = [];
-          // Under a key of the masked form nothing chosen is kept: what the key was is not known here (W1, ADR 0007).
-          const value = cleanValue(n, env, settings, found, 'arg', masked ? { context: keep?.context } : keep);
-          if (value.treatment === 'kept') kinds.push(...found);
-          return value;
-        }
+        // Under a key of the masked form nothing chosen is kept: what the key was is not known here (W1, ADR 0007).
+        if (n && typeof n === 'object') return cleanValue(n, env, settings, 'arg', masked ? { context: keep?.context } : keep);
         // A raw string or number never comes from maskArgs.
         return typed.redacted('arg', 'v');
       }
     });
-  }
-
-  /** The redaction kinds in a cleaned argument tree: each redacted or length-only value once. */
-  function countArgs(node, kinds) {
-    if (!node || typeof node !== 'object') return;
-    if (typeof node.treatment === 'string') {
-      if (node.treatment === 'redacted' || node.treatment === 'length') kinds.push(node.kind);
-      return;
-    }
-    Object.values(node).forEach((child) => countArgs(child, kinds));
   }
 
   const FIELD_OF = { secret: 'secret', pii: 'pii', choice: 'choice', search: 'search', free: 'text' };
@@ -169,7 +145,7 @@
    * has no raw value to make the right one from. The names are not stored.
    * Returns the typed value, or null to drop the step.
    */
-  function fieldValue(raw, env, settings, kinds, keep, chosen) {
+  function fieldValue(raw, env, settings, keep, chosen) {
     const meta = raw.field;
     if (!meta || typeof meta !== 'object') return null;
     const names = { inSearch: meta.inSearch === true };
@@ -195,11 +171,8 @@
     const revealed = { secret: keep.reveal.secret, pii: keep.reveal.input }[field] === true;
     const expected = revealed ? 'kept' : fieldTreatment(cls, env);
     if (![fieldTreatment(cls, 'commercial'), fieldTreatment(cls, 'standard'), ...(revealable ? ['kept'] : [])].includes(value.treatment)) return null;
-    if (STRICTNESS[value.treatment] < STRICTNESS[expected]) {
-      kinds.push(cls.label || 'v');
-      return typed.redacted(field, cls.label || 'v');
-    }
-    return cleanValue(value, env, settings, kinds, field, keep);
+    if (STRICTNESS[value.treatment] < STRICTNESS[expected]) return typed.redacted(field, cls.label || 'v');
+    return cleanValue(value, env, settings, field, keep);
   }
 
   /** The tester's expectation (ADR 0005): a note without a kind, written in the side panel. */
@@ -245,19 +218,15 @@
     const reveal = revealFor({ reveal: chosen, env });
     const keepOf = (category) => keepFor({ reveal: chosen, env, commercialHosts: policy.commercialHosts }, category);
     const keep = { reveal, context: { env, reveal: chosen }, keepUrl: keepOf('input').keepUrl };
-    const kinds = [];
     // The real hosts this recording knows: page text that names one cannot leave (T3, T7, K5).
     const knownHosts = () => [...S.aliasedHosts(rec.aliases), ...policy.commercialHosts.map((h) => String(h).replace(/^\*\./, ''))].filter(Boolean);
     // A page's text (category text) keeps what the tester chose; the panel's and a tool's name keep nothing (ADR 0007).
     const text = (value, maxLength, category) => {
-      const r = cleanLine(value, { keywords: settings.keywords, maxLength, ...(category && keepOf(category)) });
-      kinds.push(...r.kinds);
-      return r.runs;
+      return cleanLine(value, { keywords: settings.keywords, maxLength, ...(category && keepOf(category)) }).runs;
     };
     let site;
     const url = (value, page = false) => {
       const r = scrubUrl(value, ctx);
-      kinds.push(...r.kinds.filter((k) => k !== 'host'));
       if (page) site = r.origin;
       return r.url;
     };
@@ -295,11 +264,11 @@
       if (t.href) step.target.href = url(t.href);
     }
     if (type === 'input' || type === 'select') {
-      const value = fieldValue(raw, env, settings, kinds, keep, chosen);
+      const value = fieldValue(raw, env, settings, keep, chosen);
       if (!value) return null;
       step.value = value;
     }
-    if (type === 'upload') step.value = cleanValue(raw.value, env, settings, kinds, 'file');
+    if (type === 'upload') step.value = cleanValue(raw.value, env, settings, 'file');
     if (raw.checked !== undefined) step.checked = Boolean(raw.checked);
     if (is(KEY, raw.key)) step.key = raw.key;
     if (type === 'tool') {
@@ -307,9 +276,7 @@
       step.ok = raw.ok !== false;
       step.source = 'agent';
       if (raw.args !== undefined) {
-        step.args = cleanArgs(raw.args, env, settings, kinds, keep);
-        // The content script sends no kinds for arguments: count what the arguments hold now (M1).
-        countArgs(step.args, kinds);
+        step.args = cleanArgs(raw.args, env, settings, keep);
       }
     }
     if (type === 'note') {
@@ -326,8 +293,6 @@
       step.notice = runs.map((p) => (typeof p === 'string' ? oneLine(p) : p));
       // What the tester chose to keep in a notice is not a find here (ADR 0007); a real host it names still is (K5).
       if (S.finalScan({ notice: step.notice }, { hosts: knownHosts(), ...keepOf('text') }).length) return null;
-      // The content script sends no kinds for a notice: count every masked part it holds (M1).
-      kinds.push(...runKinds(step.notice));
       if (NOTICE_LEVELS.has(raw.level)) step.level = raw.level;
     }
     // Only what this kind of step may carry, and nothing without what it must (row T6).
@@ -339,10 +304,6 @@
     // Kept in the browser only; buildPayload copies the fields of SHAPE, which has none for it.
     if (site) step.site = site;
     if (rule.required.some((f) => step[f] === undefined || step[f] === '' || (Array.isArray(step[f]) && !step[f].length))) return null;
-    for (const kind of [...kinds, ...(Array.isArray(raw.valueKinds) ? raw.valueKinds : [])]) {
-      // Only the kinds the payload may count (row M1), and never past the limit.
-      if (REDACTION_KINDS.includes(kind)) rec.redactions[kind] = Math.min((rec.redactions[kind] || 0) + 1, LIMITS.redactionCount);
-    }
     return step;
   }
 
@@ -470,9 +431,9 @@
   }
 
   /**
-   * Cleans and adds a step in one go. Cleaning names new sites and counts what it
-   * redacted; a step that is not recorded - not a step, not kept, or past a limit -
-   * leaves both as they were (W7, E4; review of #37 R14). A limit that kept it out
+   * Cleans and adds a step in one go. Cleaning names new sites; a step that is not
+   * recorded - not a step, not kept, or past a limit - leaves them as they were (W7, E4;
+   * review of #37 R14). What was redacted is counted from the recording as saved (redactionsOf). A limit that kept it out
    * still marks the recording trimmed (ADR 0005).
    * keep: whether to add the cleaned step at all (a navigation to where the tab already is).
    * Returns { step, changed }: the step when it is recorded (else null), and whether the
@@ -480,12 +441,10 @@
    */
   function addStep(rec, raw, settings, from, keep = () => true) {
     const aliases = { ...rec.aliases };
-    const redactions = { ...rec.redactions };
     const trimmed = rec.trimmed;
     const step = cleanStep(raw, rec, settings, from);
     if (step && keep(step) && appendStep(rec, step)) return { step, changed: true };
     rec.aliases = aliases;
-    rec.redactions = redactions;
     return { step: null, changed: rec.trimmed !== trimmed };
   }
 
@@ -529,8 +488,7 @@
 
   /**
    * What the tester writes for the whole recording (ADR 0005): scope and targetVersion
-   * at start, notTested at stop. Masked like a note (T1) and counted (M1); an empty one
-   * is not kept.
+   * at start, notTested at stop. Masked like a note (T1); an empty one is not kept.
    */
   const RECORDING_TEXTS = { scope: LIMITS.scope, targetVersion: LIMITS.targetVersion, notTested: LIMITS.notTested };
   function setRecordingText(rec, field, value, settings) {
@@ -538,13 +496,53 @@
     const r = cleanLine(value, { keywords: settings.keywords, maxLength: RECORDING_TEXTS[field] });
     if (!renderRuns(r.runs).trim()) return;
     rec[field] = r.runs;
-    countKinds(rec, r.kinds);
   }
 
-  function countKinds(rec, kinds) {
-    for (const kind of kinds) {
-      if (REDACTION_KINDS.includes(kind)) rec.redactions[kind] = Math.min((rec.redactions[kind] || 0) + 1, LIMITS.redactionCount);
+  // A masked part of a URL as privacy.redactions counts it (M1): an ID in the path is an id, a part starting with @ a
+  // user, a query value a query, and a part masked for what it held (a keyword, a URL in it, a pattern) and the URL
+  // masked whole a url.
+  const URL_COUNT = Object.freeze({ id: 'id', user: 'user', v: 'query', url: 'url', masked: 'url' });
+
+  /**
+   * What privacy.redactions says (row M1, ADR 0007): the masked parts the recording holds now, counted
+   * from it alone - the steps' runs, typed values and URLs, the tool lists and the tester's texts (the payload's
+   * startUrl is a step's URL, startUrlOf, already counted there; rec.startUrl is never sent). A part
+   * kept because the tester chose to is no masked part and is not counted; a keyword masked inside one is
+   * (keyword). A step that went is no longer counted. The worker sets it on every save (mutate).
+   */
+  function redactionsOf(rec) {
+    const kinds = [];
+    const runs = (r) => { kinds.push(...runKinds(r)); };
+    const url = (r) => {
+      if (!Array.isArray(r)) return;
+      for (const p of r) if (p && typeof p === 'object') kinds.push(URL_COUNT[p.redacted] || 'url');
+    };
+    const value = (v) => {
+      if (!v || typeof v !== 'object') return;
+      if (typeof v.treatment !== 'string') {
+        Object.values(v).forEach(value);
+        return;
+      }
+      if (v.treatment === 'kept') runs(v.text);
+      else kinds.push(v.kind);
+    };
+    for (const s of rec?.steps || []) {
+      url(s.url);
+      url(s.target?.href);
+      runs(s.target?.name);
+      value(s.value);
+      value(s.args);
+      runs(s.tool);
+      runs(s.note);
+      runs(s.notice);
+      runs(s.actual);
     }
+    for (const field of Object.keys(RECORDING_TEXTS)) runs(rec?.[field]);
+    for (const names of Object.values(rec?.webmcpTools || {})) if (Array.isArray(names)) names.forEach(runs);
+    const counts = {};
+    // Only the kinds the payload may count, and never past the limit.
+    for (const kind of kinds) if (REDACTION_KINDS.includes(kind)) counts[kind] = Math.min((counts[kind] || 0) + 1, LIMITS.redactionCount);
+    return counts;
   }
 
   /**
@@ -566,7 +564,6 @@
       if (!renderRuns(r.runs).trim()) return { ok: false, reason: 'NO_ACTUAL' };
       step.verdict = 'ng';
       step.actual = r.runs;
-      countKinds(rec, r.kinds);
     } else {
       if (verdict === 'ok') step.verdict = 'ok';
       else delete step.verdict;
@@ -591,7 +588,7 @@
 
   const api = {
     policyOf, revealsAny, envOf, oneLine, cleanStep, appendStep, addStep, fitRecord, guardReply, webmcpReply,
-    isExpectation, setVerdict, setRecordingText, endAt, countKinds, usageOf, USAGE_RESERVE_BYTES
+    isExpectation, setVerdict, setRecordingText, endAt, redactionsOf, usageOf, USAGE_RESERVE_BYTES
   };
   root.OpScribeRecord = api;
   if (typeof module === 'object' && module.exports) module.exports = api;

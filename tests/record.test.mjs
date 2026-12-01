@@ -85,18 +85,20 @@ test('a value that is not a typed value of its field drops the step; a malformed
   for (const value of [{ treatment: 'other', field: 'text', text: 'x' }, { treatment: 'redacted', field: 'text', kind: 'url' }]) {
     assert.equal(R.cleanStep(input(value), rec, settings, { tabUrl: BETA }), null, JSON.stringify(value));
   }
+  const steps = [];
   for (const value of [{ treatment: 'length', field: 'text', kind: 'text', length: -1 }, { treatment: 'length', field: 'text', kind: 'email', length: 3 }]) {
-    assert.deepEqual(R.cleanStep(input(value), rec, settings, { tabUrl: BETA }).value, typed.redacted('text', 'v'), JSON.stringify(value));
+    steps.push(R.cleanStep(input(value), rec, settings, { tabUrl: BETA }));
+    assert.deepEqual(steps.at(-1).value, typed.redacted('text', 'v'), JSON.stringify(value));
   }
-  assert.equal(rec.redactions.v, 2);
+  assert.equal(R.redactionsOf({ steps }).v, 2);
 });
 
 test('a value looser than the step environment allows is made strict, as the content script would have (row I4; review R22)', () => {
   const mail = { treatment: 'length', field: 'pii', kind: 'email', length: 12 };
   // The content script judged commercial, the worker judges standard: the length is not kept.
-  const rec = newRec();
-  assert.deepEqual(R.cleanStep(input(mail, { pageUrl: BETA }), rec, settings, { tabUrl: BETA }).value, typed.redacted('pii', 'email'));
-  assert.deepEqual(rec.redactions, { email: 1 });
+  const strict = R.cleanStep(input(mail, { pageUrl: BETA }), newRec(), settings, { tabUrl: BETA });
+  assert.deepEqual(strict.value, typed.redacted('pii', 'email'));
+  assert.deepEqual(R.redactionsOf({ steps: [strict] }), { email: 1 });
   assert.deepEqual(R.cleanStep(input(mail), newRec(), settings, { tabUrl: PROD }).value, mail);
   // Stricter than needed stays as it is: a redacted personal value in commercial.
   assert.deepEqual(R.cleanStep(input(typed.redacted('pii', 'email')), newRec(), settings, { tabUrl: PROD }).value, typed.redacted('pii', 'email'));
@@ -232,8 +234,8 @@ test('names, tool names and notes are masked before they are cut, so no keyword 
 test('placeholders kept inside WebMCP arguments are counted (row M1; review R19)', () => {
   const rec = newRec();
   const args = { q: kept('arg', 'to [[email]] and [[masked]]'), r: kept('arg', 'Acme') };
-  R.cleanStep({ type: 'tool', pageUrl: BETA, tool: 'x', args }, rec, settings, { tabUrl: BETA });
-  assert.deepEqual(rec.redactions, { email: 1, keyword: 2 });
+  const step = R.cleanStep({ type: 'tool', pageUrl: BETA, tool: 'x', args }, rec, settings, { tabUrl: BETA });
+  assert.deepEqual(R.redactionsOf({ steps: [step] }), { email: 1, keyword: 2 });
 });
 
 test('steps without what they must carry are not recorded (row T6; review R1)', () => {
@@ -299,23 +301,25 @@ test('the worker does not keep as a search box what its names say is free text (
   assert.deepEqual(real.value, search);
 });
 
-test('the worker counts only the known redaction kinds (row M1; review R16)', () => {
-  const rec = newRec();
-  R.cleanStep({ ...input(kept('text', 'x')), pageUrl: BETA, valueKinds: ['email', 'made-up', 'zzz'] }, rec, settings, { tabUrl: BETA });
-  assert.deepEqual(Object.keys(rec.redactions), ['email']);
+test('the worker counts only the known redaction kinds, from the recording, never from what the content script says (row M1; review R16; ADR 0007)', () => {
+  const step = R.cleanStep({ ...input(kept('text', 'x')), pageUrl: BETA, valueKinds: ['email', 'made-up', 'zzz'] }, newRec(), settings, { tabUrl: BETA });
+  assert.deepEqual(R.redactionsOf({ steps: [step] }), {});
+  // Only the kinds the payload may count: nested, value and file are kinds of their own.
+  const odd = { steps: [{ value: typed.redacted('arg', 'nested') }, { value: typed.file(2) }, { note: [{ redacted: 'made-up' }] }] };
+  assert.deepEqual(R.redactionsOf(odd), {});
 });
 
 test('redacted and length-only WebMCP arguments are counted (row M1; review R17)', () => {
   const rec = newRec();
   const args = S.maskArgs({ password: 'x', q: 'shoes', n: 5 }, { env: 'commercial' });
-  R.cleanStep({ type: 'tool', pageUrl: PROD, tool: 't', args }, rec, settings, { tabUrl: PROD });
-  assert.deepEqual(rec.redactions, { secret: 1, text: 1, number: 1 });
+  const step = R.cleanStep({ type: 'tool', pageUrl: PROD, tool: 't', args }, rec, settings, { tabUrl: PROD });
+  assert.deepEqual(R.redactionsOf({ steps: [step] }), { secret: 1, text: 1, number: 1 });
 });
 
 test('an argument the worker had to redact is counted once (row M1)', () => {
   const rec = newRec();
-  R.cleanStep({ type: 'tool', pageUrl: BETA, tool: 't', args: { a: 'raw', b: { treatment: 'other' } } }, rec, settings, { tabUrl: BETA });
-  assert.deepEqual(rec.redactions, { v: 2 });
+  const step = R.cleanStep({ type: 'tool', pageUrl: BETA, tool: 't', args: { a: 'raw', b: { treatment: 'other' } } }, rec, settings, { tabUrl: BETA });
+  assert.deepEqual(R.redactionsOf({ steps: [step] }), { v: 2 });
 });
 
 test('a CSS-escaped selector is checked as written and unescaped, and dropped on a find (rows T3, K2, K3, K5; review R23)', () => {
@@ -665,7 +669,7 @@ test('a notice is masked, one line and cut (row T7)', () => {
   const rec = newRec();
   const step = R.cleanStep(notice({ notice: [{ redacted: 'email' }, ' に\nb@example.com へ送信しました'] }), rec, settings, { tabUrl: BETA });
   assert.deepEqual(step.notice.map((p) => p.redacted || p), ['email', ' に ', 'email', ' へ送信しました']);
-  assert.equal(rec.redactions.email, 2);
+  assert.equal(R.redactionsOf({ steps: [step] }).email, 2);
   const long = R.cleanStep(notice({ notice: ['あ'.repeat(500)] }), newRec(), settings, { tabUrl: BETA });
   assert.equal([...long.notice[0]].length, LIMITS.notice + 1);
 });
@@ -795,7 +799,7 @@ test('setVerdict updates an expectation by the recording id and its ref, and say
   assert.equal(first.verdict, 'ng');
   assert.ok(show(first.actual).endsWith(' の一覧が空になる'), show(first.actual));
   assert.ok(!show(first.actual).includes('Acme'), 'masked like a note');
-  assert.equal(rec.redactions.keyword, 1, 'counted');
+  assert.equal(R.redactionsOf(rec).keyword, 1, 'counted');
   // An NG without an actual result leaves the earlier NG and its actual result.
   const before = structuredClone(first.actual);
   assert.deepEqual(set({ ref: first.ref, verdict: 'ng' }), { ok: false, reason: 'NO_ACTUAL' });
@@ -806,8 +810,8 @@ test('setVerdict updates an expectation by the recording id and its ref, and say
   assert.equal(first.actual, undefined);
   assert.deepEqual(set({ ref: first.ref, verdict: null }), { ok: true });
   assert.equal(first.verdict, undefined);
-  // privacy.redactions is a running total of what was masked: clearing the actual result does not lower it.
-  assert.equal(rec.redactions.keyword, 1);
+  // privacy.redactions counts what the recording holds now: the actual result cleared, its keyword is not counted (ADR 0007).
+  assert.equal(R.redactionsOf(rec).keyword, undefined);
   set({ ref: second.ref, verdict: 'ng', actual: 'A' });
   set({ ref: second.ref, verdict: 'ng', actual: 'B' });
   assert.equal(show(second.actual), 'B');
@@ -826,7 +830,7 @@ test('the recording\'s own texts are masked like a note, cut, counted, and not k
   const rec = newRec();
   R.setRecordingText(rec, 'scope', 'Acme の検索画面', settings);
   assert.ok(!show(rec.scope).includes('Acme'));
-  assert.equal(rec.redactions.keyword, 1);
+  assert.equal(R.redactionsOf(rec).keyword, 1);
   R.setRecordingText(rec, 'targetVersion', 'v'.repeat(200), settings);
   assert.equal([...show(rec.targetVersion)].length, LIMITS.targetVersion + 1);
   R.setRecordingText(rec, 'notTested', '  ', settings);
