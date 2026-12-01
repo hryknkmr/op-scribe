@@ -286,8 +286,9 @@
       else if (p && typeof p === 'object' && Object.keys(p).length === 1 && allowed.includes(p.redacted)) parts.push(redaction(p.redacted));
       else return null;
     }
+    // What the tester chose to keep (ADR 0007) is kept here too: keepPatterns and keepUrl as scrubText takes them.
     const out = splitRuns(joinRuns(parts), (part) => {
-      const r = scrubText(part, { keywords: opts.keywords });
+      const r = scrubText(part, { keywords: opts.keywords, keepPatterns: opts.keepPatterns, keepUrl: opts.keepUrl });
       found.push(...r.kinds);
       return r.runs;
     });
@@ -466,6 +467,15 @@
     return !ALIAS_HOST.test(host) && !hostAllowed(host, commercialHosts);
   }
   const urlKeeper = (opts, reveal) => (reveal.url ? (text, after) => urlMayStay(text, opts.commercialHosts, after) : undefined);
+
+  /**
+   * The scrubText options for a page's text of one category (ADR 0007): its patterns kept when the category
+   * is chosen, and a URL in it kept by the url rule whatever the category. Nothing in a commercial step.
+   */
+  function keepFor(opts, category) {
+    const reveal = revealFor(opts);
+    return { keepPatterns: reveal[category] === true, keepUrl: urlKeeper(opts, reveal) };
+  }
 
   /**
    * The value of a form control as it may be stored. Runs inside the page so
@@ -850,6 +860,8 @@
    * Walks every string in an object and reports anything the filters would
    * still mask. Run on the exact payload right before it leaves the browser;
    * a non-empty result blocks sending.
+   * opts.keepPatterns and opts.keepUrl as scrubText takes them: only for one value whose place the caller knows
+   * and whose category the tester chose to keep (ADR 0007). Keywords and real hosts are found all the same.
    */
   function finalScan(value, opts = {}) {
     const findings = [];
@@ -868,7 +880,7 @@
           urlHosts.push(host.normalize('NFKC'));
           return `${scheme} `;
         });
-        return [...scrubText(body, { keywords: opts.keywords }).kinds,
+        return [...scrubText(body, { keywords: opts.keywords, keepPatterns: opts.keepPatterns, keepUrl: opts.keepUrl }).kinds,
           // In an http(s) URL whose host is an alias, a keyword such as "site" or "invalid" is not looked for
           // in the host (E6); the same form anywhere else is scanned. Only the alias's host name is left out;
           // a port after it is scanned like any text (reviews of #34 R2, R9).
@@ -918,6 +930,7 @@
   const api = {
     defaults,
     revealFor,
+    keepFor,
     urlMayStay,
     scrubText,
     scrubRuns,
