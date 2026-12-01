@@ -15,6 +15,8 @@
 
   const LIMITS = Object.freeze({
     kept: Object.freeze({ choice: 120, search: 120, text: 200, arg: 200 }),
+    // ADR 0007: a secret or personal field's value kept because the tester chose to (secret, input).
+    revealedKept: Object.freeze({ secret: 128, pii: 200 }),
     name: 80,
     note: 300,
     // ADR 0005: what the tester writes besides a note - the actual result of an NG, and at start and
@@ -117,9 +119,22 @@
   /** Runs as one text with [[kind]] placeholders: the rendering, and what lengths are counted on. */
   const renderRuns = (runs) => (Array.isArray(runs) ? runs.map((p) => (typeof p === 'string' ? p : placeholder(p))).join('') : String(runs ?? ''));
 
-  /** Whether a treatment, field and kind make a typed value that may exist. */
-  const typedAllowed = (treatment, field, kind) => (treatment === 'kept'
+  /**
+   * The categories a tester may choose to keep as recorded (ADR 0007), and the one that lets a
+   * secret or personal field's value be kept.
+   */
+  const REVEAL_CATEGORIES = Object.freeze(['url', 'input', 'secret', 'text']);
+  const REVEALED_FIELD = Object.freeze({ secret: 'secret', pii: 'input' });
+
+  /**
+   * Whether a treatment, field and kind make a typed value that may exist. A secret or personal
+   * field's value is kept only with a context: a standard step of a recording whose checked reveal
+   * holds its category (ADR 0007). Only the worker and checkPayload make that context; without one,
+   * or for a commercial step, nothing changes.
+   */
+  const typedAllowed = (treatment, field, kind, context) => (treatment === 'kept'
     ? TYPED_SCHEMA.kept.includes(field)
+      || (Object.hasOwn(REVEALED_FIELD, field) && context?.env === 'standard' && context.reveal?.[REVEALED_FIELD[field]] === true)
     : Boolean(Object.hasOwn(TYPED_SCHEMA, treatment) && Object.hasOwn(TYPED_SCHEMA[treatment], field)
       && TYPED_SCHEMA[treatment][field].includes(kind)));
 
@@ -261,7 +276,7 @@
 
   const api = {
     LIMITS, TOTALS, cut, ellipsize, oneLine, ALIAS_HOST, HIDDEN_CHARS, STEP_RULES, REDACTION_KINDS, TYPED_SCHEMA, typedAllowed, primaryRole,
-    RUN_KINDS, URL_MARKERS, SCHEME, renderRuns, isVocab, nearLimit
+    RUN_KINDS, URL_MARKERS, SCHEME, renderRuns, isVocab, nearLimit, REVEAL_CATEGORIES
   };
   root.OpScribeLimits = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
