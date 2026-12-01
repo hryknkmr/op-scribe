@@ -19,7 +19,7 @@
 
   const D = root.OpScribeDescribe || require('./describe.js');
   // Limits are shared with the masking; the judgment is not (see above).
-  const { LIMITS, TOTALS, cut, STEP_RULES, REDACTION_KINDS, typedAllowed, HIDDEN_CHARS, RUN_KINDS, URL_MARKERS, SCHEME, renderRuns } = root.OpScribeLimits || require('./limits.js');
+  const { LIMITS, TOTALS, cut, STEP_RULES, REDACTION_KINDS, typedAllowed, checkedContext, HIDDEN_CHARS, RUN_KINDS, URL_MARKERS, SCHEME, renderRuns } = root.OpScribeLimits || require('./limits.js');
 
   // v3: every text the masking keeps is runs, not a string with placeholders in it (#28).
   // v4: the tester's verdicts and the recording's own texts (ADR 0005).
@@ -659,7 +659,18 @@
     return problems;
   }
 
-  const api = { SCHEMA, SCHEMAS, SHAPE, shapeFor, shapeRows, buildPayload, checkPayload, checkCanonical };
+  /**
+   * The payload checked, and the context the renderers take for it (ADR 0007): { problems } when it
+   * fails checkPayload, else { problems: [], context }. The context comes from the checked payload
+   * only. No version up to v5 has privacy.reveal, so it reveals nothing: the renderers treat its
+   * values as they always did.
+   */
+  function checkedContextOf(payload) {
+    const problems = checkPayload(payload);
+    return problems.length ? { problems } : { problems, context: checkedContext({}) };
+  }
+
+  const api = { SCHEMA, SCHEMAS, SHAPE, shapeFor, shapeRows, buildPayload, checkPayload, checkedContextOf, checkCanonical };
   root.OpScribePayload = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

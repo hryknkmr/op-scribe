@@ -25,7 +25,8 @@
    * the recording has not ended.
    */
   function checkedFormats(payload, scan) {
-    const problems = P.checkPayload(payload);
+    // Each renderer takes the context of the checked payload, never one made from its recording (ADR 0007).
+    const { problems, context } = P.checkedContextOf(payload);
     if (problems.length) return { problems };
     // scanned: what to scan when it is more than the text (the Playwright test's literals, unescaped).
     const guard = (text, scanned = text) => {
@@ -36,11 +37,11 @@
     // their text, unescaped (owner decision 2026-11-05, ADR 0005). The generator's own code is no page text, so a
     // keyword such as "page" does not stop every draft; an escape in a literal cannot hide a keyword either.
     const guardPlaywright = (recording) => {
-      const { text, pageTexts } = PW.buildPlaywright(recording);
+      const { text, pageTexts } = PW.buildPlaywright(recording, context);
       return guard(text, { id: recording.id, steps: recording.steps, ...Object.fromEntries(pageTexts.map((t, i) => [`literal${i}`, t])) });
     };
-    const tickets = D.bugTickets(payload.recording).map(({ ref, text }) => ({ ref, ...guard(text) }));
-    const session = D.sessionRecord(payload.recording);
+    const tickets = D.bugTickets(payload.recording, context).map(({ ref, text }) => ({ ref, ...guard(text) }));
+    const session = D.sessionRecord(payload.recording, context);
     return { tickets, session: session === null ? null : guard(session), playwright: guardPlaywright(payload.recording) };
   }
 
