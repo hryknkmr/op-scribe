@@ -42,7 +42,7 @@
 ### 伏せる処理（content script と worker）
 
 - worker は `HELLO` の返事で、そのタブのステップの `reveal` と、記録の開始で決めた商用環境のホストの一覧を content script に伝える（商用のタブには、`reveal` を 4 つとも偽にして伝える）。content script は、URL がページの外へ出る前に、ステップの環境と URL 自身のホストの両方で決め、商用なら `reveal.url` を無視する。worker も同じ判断を別に行う。一覧は content script（isolated world）とブラウザ内だけで使い、送信データには入れない。
-- **URL の形の文字列は、どの対象の中にあっても `url` の決まりに従う。** 入力値・パスワード・文・WebMCP の引数の中の URL も、`url` を選んでいなければ K4 で伏せ、選んでいれば U1〜U3 と URL 自身のホストの商用の判定を当てる。商用ホストの URL は必ず伏せる。外側の対象を選んでも、この決まりは変わらない。
+- **URL の形の文字列は、外側の値が文字列（runs）として残るときだけ、`url` の決まりに従う。** 外側の値が丸ごと伏せる・文字数だけにする扱い（選んでいない `secret`・個人情報の欄、商用のステップなど）なら、`url` を選んでいても中の URL は残らない（外側の扱いが先。値を分けて URL だけ残す形は作らない）。外側の値が runs で残るとき（選んだ `secret`・`input`、standard の自由入力・検索・選択肢、要素の名前・通知・メモなどの文、WebMCP の引数の文字列）は、中の URL を、`url` を選んでいなければ K4 で伏せ、選んでいれば U1〜U3 と URL 自身のホストの商用の判定を当てる。商用ホストの URL は必ず伏せる。
 - `maskFieldValue`・`maskArgs`・`scrubText`・`scrubUrl` は、`reveal` の対象だけ、パターンと分類による伏せ方（I2〜I4・I8、W1〜W3、U4〜U8、K3・K4）をしない。伏せた結果から戻すのではなく、元の文字列（NFKC・不可視文字の除去の後）に K1（`[[` を崩す）と K2（登録語）だけを当てる。登録語が公開した値の一部なら、その部分だけ `masked` の伏せ字になる。1 行にする処理と長さの上限は今と同じ。
   - `secret`・`input` を選んだ欄の値は、`kept`（`field` は今と同じ `secret`・`pii` など）として、runs で残す。
   - `input` を選んだ WebMCP の引数は、W1 の木を除き、文字列を K3・K4 で伏せず（200 字の上限は今と同じ）、有限の数を大きさによらず `kept` にする。
@@ -91,7 +91,7 @@
 
 途中の版で、`privacy.reveal` を作れるのに送信を止められない、という状態を作らない。
 
-1. 中の仕組み（外からはまだ選べない。`START` は `reveal` を受け取らず、送信データは v5 のまま）: 文脈付きの `typedAllowed`、伏せる処理（`maskFieldValue`・`maskArgs`・`scrubText`・`scrubUrl`。URL の形の文字列の決まり、商用ホストの判定、登録語）、worker（`cleanStep`、`HELLO` の返事、`redactionsOf`、W8 の返事）、`describe.js`・`formats.js`・`playwright.js` の描画、位置ごとの `finalScan` と商用ホストの出口の検査。テスト（対象ごと、URL の形の文字列がどの対象の中にあっても `url` の決まりに従うこと、商用のステップと商用ホストの URL（リンク・遷移・文の中・引数・`webmcpTools[].site`）、登録語が公開した値の一部のとき、ファイル・hidden・`user:pass@`・W1 の木・selector は残さないこと、伏せずに記録した記録では WebMCP の `reproduction` を断り `expect` の返事に記録の文を入れないこと、伏せた数の数え直し）。
+1. 中の仕組み（外からはまだ選べない。`START` は `reveal` を受け取らず、送信データは v5 のまま）: 文脈付きの `typedAllowed`、伏せる処理（`maskFieldValue`・`maskArgs`・`scrubText`・`scrubUrl`。URL の形の文字列の決まり、商用ホストの判定、登録語）、worker（`cleanStep`、`HELLO` の返事、`redactionsOf`、W8 の返事）、`describe.js`・`formats.js`・`playwright.js` の描画、位置ごとの `finalScan` と商用ホストの出口の検査。テスト（対象ごと、URL の形の文字列が、runs で残る値の中では `url` の決まりに従い、丸ごと伏せる値の中では `url` を選んでも残らないこと、商用のステップと商用ホストの URL（リンク・遷移・文の中・引数・`webmcpTools[].site`）、登録語が公開した値の一部のとき、ファイル・hidden・`user:pass@`・W1 の木・selector は残さないこと、伏せずに記録した記録では WebMCP の `reproduction` を断り `expect` の返事に記録の文を入れないこと、伏せた数の数え直し）。
 2. まとめて有効にする: 送信データ v6（`SCHEMA`・`SCHEMAS`、`SHAPE` の `privacy.reveal` に `since: 6`、`shapeFor` で v3〜v5 は拒否、`VOCAB`、`buildPayload`、`privacy.coverage` は `reveal` に左右されない）、`checkPayload`（対象ごと、`on-device-ai` を止める）、`checkCanonical`、受信サーバの拒否、`START` の `reveal`、サイドパネル（開始の欄のチェック、記録中の表示、送信の 3 か所の確かめ、保存・コピーの知らせ、AI を使わないことと保存していた AI の下書きを戻さないこと、続きの記録）、ADR 0003 の行 R1 と E2・E6・E8・M1 の変更。テスト（v3〜v5 と v6、受信サーバ）と E2E（選んだ対象だけ伏せずに残り、送信できないこと）。README・docs/PRIVACY.md・docs/FORMAT.md。
 
 ## 決めなかったこと
