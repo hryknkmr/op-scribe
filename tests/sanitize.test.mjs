@@ -564,6 +564,8 @@ test('a URL is kept as written when url is chosen: the real host, its path, quer
   assert.equal(urlOf('https://beta.example.test/users/12345?token=abc&x=1#/edit/9', ctx()).url, 'https://beta.example.test/users/12345?token=abc&x=1#/edit/9');
   assert.equal(urlOf('https://beta.example.test/Acme/1?team=Acme', ctx()).url, 'https://beta.example.test/[[masked]]/1?team=[[masked]]');
   assert.equal(urlOf('https://beta.example.test/beforeAcmeAfter?team=xAcmeY#tabAcme', ctx()).url, 'https://beta.example.test/before[[masked]]After?team=x[[masked]]Y#tab[[masked]]');
+  // Encoded delimiters stay encoded around a keyword: no / ? = & is made from one.
+  assert.equal(urlOf('https://beta.example.test/x%3FAcme%3Dy%2Fz?k%3D1=a%26Acme#/r/Acme%2F1', ctx()).url, 'https://beta.example.test/x%3F[[masked]]%3Dy%2Fz?k%3D1=a%26[[masked]]#/r/[[masked]]%2F1');
   // A keyword in the host: not kept, its alias as without url; the rest of the URL is kept.
   assert.equal(urlOf('https://acme.example.test/a/12345', ctx()).url, 'https://site-1.invalid/a/12345');
   assert.equal(urlOf('https://例え.test/a', ctx({ keywords: ['例え'] })).url, 'https://site-1.invalid/a');
@@ -588,6 +590,8 @@ test('WebMCP arguments with input chosen keep their strings and numbers, but not
   const plain = S.maskArgs(args, { env: 'standard', keywords: [] });
   assert.equal(S.renderRuns(plain.query.text), '[[email]]');
   assert.equal(plain.count.treatment, 'redacted');
+  // A recording past the commercial hosts' limit has every step commercial (envOf): env says it.
+  assert.deepEqual(S.revealFor({ env: 'commercial', reveal: { input: true } }), { url: false, input: false, secret: false, text: false });
   const commercial = S.maskArgs(args, { env: 'commercial', keywords: [], reveal: { input: true } });
   assert.equal(commercial.query.treatment, 'length');
 });

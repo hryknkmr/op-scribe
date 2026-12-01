@@ -424,11 +424,12 @@
 
   /**
    * What the tester chose to keep for a step (ADR 0007): opts.reveal ({ url, input, secret, text }, only
-   * true counts), and nothing at all in a commercial step (ADR 0001), whatever was chosen.
+   * true counts), and nothing at all in a commercial step (ADR 0001), whatever was chosen. A recording
+   * whose commercial hosts are past the limit has every step commercial (envOf), so env says it all.
    */
   function revealFor(opts = {}) {
     const chosen = opts.reveal || {};
-    const on = (k) => opts.env !== 'commercial' && opts.allCommercial !== true && chosen[k] === true;
+    const on = (k) => opts.env !== 'commercial' && chosen[k] === true;
     return { url: on('url'), input: on('input'), secret: on('secret'), text: on('text') };
   }
 
@@ -734,29 +735,30 @@
       origin = `${url.protocol}//${alias}`;
       kinds.push('host');
     }
-    // A part as the parser writes it; with a keyword in it (decoded), the keyword alone becomes a masked part
-    // and the rest is written again encoded. The parser leaves [ and ] as they are; encoded, a page's
-    // "[[secret]]" never reads as ours (K1).
-    const part = (written) => {
+    // A part as the parser writes it, split at its own delimiters first (/ in a path or a fragment, & and the
+    // first = in a query), so no delimiter is ever made from an encoded character. With a keyword in a piece
+    // (decoded), the keyword alone becomes a masked part and the rest is written again encoded whole
+    // (encodeURIComponent). The parser leaves [ and ] as they are; encoded, a page's "[[secret]]" never reads
+    // as ours (K1).
+    const piece = (written) => {
       const decoded = decodeDeep(written).text;
       const r = scrubText(decoded, { keywords: ctx.keywords, keepPatterns: true, keepUrl: () => true });
       if (!r.kinds.length) return [written.replace(/\[/g, '%5B').replace(/\]/g, '%5D')];
       kinds.push(...r.kinds);
-      return r.runs.map((p) => (typeof p === 'string' ? encodeURI(p).replace(/[#&]/g, encodeURIComponent) : p));
+      return r.runs.map((p) => (typeof p === 'string' ? encodeURIComponent(p) : p));
     };
-    const parts = [origin];
-    url.pathname.split('/').forEach((seg, i) => {
-      if (i > 0) parts.push('/');
-      if (seg) parts.push(...part(seg));
-    });
+    const slashed = (text) => text.split('/').flatMap((seg, i) => [...(i > 0 ? ['/'] : []), ...(seg ? piece(seg) : [])]);
+    const parts = [origin, ...slashed(url.pathname)];
     if (url.search) {
       parts.push('?');
       url.search.slice(1).split('&').forEach((pair, i) => {
         if (i > 0) parts.push('&');
-        if (pair) parts.push(...part(pair));
+        const at = pair.indexOf('=');
+        if (at < 0) parts.push(...(pair ? piece(pair) : []));
+        else parts.push(...(at ? piece(pair.slice(0, at)) : []), '=', ...(pair.slice(at + 1) ? piece(pair.slice(at + 1)) : []));
       });
     }
-    if (url.hash) parts.push('#', ...part(url.hash.slice(1)));
+    if (url.hash) parts.push('#', ...slashed(url.hash.slice(1)));
     const runs = joinRuns(parts);
     if ([...renderRuns(runs)].length > LIMITS.url) return { url: [{ redacted: 'url', as: 'long' }], kinds: [...kinds, 'url'], origin };
     return { url: runs, kinds, origin };
