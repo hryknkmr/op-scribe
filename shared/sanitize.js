@@ -77,6 +77,9 @@
     // A URL written in a text is hidden whole (K4), first, so no rule below takes a piece of it. No alias: a text
     // reaches the worker from every side, and a recording-wide number in it would show a site the others (W8).
     { url: true, kind: 'keyword', mark: 'masked', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'「」『』（）()、。]*[^\s<>"'「」『』（）()、。,.;:!?]|\bhttps?:[\\/]*(?=[\p{L}\p{N}])[^\s<>"'「」『』（）()、。]*[^\s<>"'「」『』（）()、。,.;:!?]|\bjavascript:[^\s]+|\bdata:[\w/+.-]*[;,][^\s]*/giu },
+    // ADR 0007, only when a URL may be kept (keepUrl): a protocol-relative URL with user:pass@ or user@, taken
+    // whole, so it is masked whole like an absolute one (U3). The rule below stops at its ":" or "@".
+    { url: true, revealOnly: true, kind: 'keyword', mark: 'masked', re: /(?<![\p{L}\p{N}:/\\.-])\/\/[^\s/?#@<>"'「」『』（）()、。]*@[^\s<>"'「」『』（）()、。]*[^\s<>"'「」『』（）()、。,.;:!?]/gu },
     { url: true, kind: 'keyword', mark: 'masked', re: /(?<![\p{L}\p{N}:/\\.-])\/\/(?=[\p{N}._-]*\p{L})[\p{L}\p{N}_.-]+(?::\d+)?(?:[/?#][^\s<>"'「」『』（）()、。]*)?/gu },
     // A relative URL with an id in its path, or a parameter that names a credential or an id.
     { url: true, kind: 'keyword', mark: 'masked', re: /(?<![\p{L}\p{N}:/.-])\.{0,2}\/[\w.~%/-]*\d{5,}[\w.~%/-]*/gu },
@@ -230,12 +233,15 @@
     let runs = [text];
     for (const rule of RULES) {
       if (!rule.url && opts.keepPatterns) continue;
+      if (rule.revealOnly && !opts.keepUrl) continue;
       runs = splitRuns(runs, (part) => {
         const out = [];
         let last = 0;
         for (const m of part.matchAll(rule.re)) {
           if (rule.accept && !rule.accept(m[0], m)) continue;
-          if (rule.url && opts.keepUrl?.(m[0])) continue;
+          // What follows the match is told too: a match that stops short of the whole URL ("//u" of
+          // "//u:p@host/") is never kept.
+          if (rule.url && opts.keepUrl?.(m[0], part.slice(m.index + m[0].length))) continue;
           kinds.push(rule.kind);
           // A rule may keep the words before the value ("token=" in "token=abcd").
           out.push(part.slice(last, m.index), rule.keep ? rule.keep(...m) : '', redaction(rule.mark || rule.kind), rule.after ? rule.after(...m) : '');
@@ -438,8 +444,11 @@
    * page, no user:pass@ (U3), and a host that is not commercial (the URL's own host too; ADR 0001).
    * A relative URL is on the page the step is on, whose environment the caller has already decided.
    */
-  function urlMayStay(text, commercialHosts) {
+  function urlMayStay(text, commercialHosts, after = '') {
     const t = String(text);
+    // The text right after it continues the URL's authority (":p@host", "@host"): the match is a piece of
+    // a URL with user:pass@ or a port it could not read, never the whole of one (U3).
+    if (/^[:@]/.test(String(after))) return false;
     if (/^(?:\.{0,2}\/(?!\/)|\?)/.test(t)) return true;
     let url;
     try { url = new URL(t.startsWith('//') ? `https:${t}` : t); } catch { return false; }
@@ -448,7 +457,7 @@
     const host = parsedHost(url.hostname);
     return !ALIAS_HOST.test(host) && !hostAllowed(host, commercialHosts);
   }
-  const urlKeeper = (opts, reveal) => (reveal.url ? (text) => urlMayStay(text, opts.commercialHosts) : undefined);
+  const urlKeeper = (opts, reveal) => (reveal.url ? (text, after) => urlMayStay(text, opts.commercialHosts, after) : undefined);
 
   /**
    * The value of a form control as it may be stored. Runs inside the page so

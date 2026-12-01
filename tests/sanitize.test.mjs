@@ -551,6 +551,13 @@ test('a URL in a kept text follows url: kept only when chosen, http(s), without 
   assert.equal(text('see https://beta.example.test/a/12345?token=x', { input: true }), 'see [[masked]]');
   assert.equal(text('see https://shop.example.com/a?b=1', { url: true, input: true }), 'see [[masked]]');
   assert.equal(text('see https://u:p@beta.example.test/', { url: true }), 'see [[masked]]');
+  // Protocol-relative with user:pass@ or user@: its match stops before them, and is not kept.
+  for (const raw of ['//u:p@beta.example.test/a/12345', '//u@beta.example.test/a']) {
+    for (const reveal of [{ url: true }, { url: true, input: true }]) {
+      assert.ok(!text(`see ${raw}`, reveal).includes('beta.example.test/a'), `${raw} ${JSON.stringify(reveal)}`);
+      assert.ok(!text(`see ${raw}`, reveal).includes('//u'), `${raw} ${JSON.stringify(reveal)}`);
+    }
+  }
   assert.equal(text('run javascript:alert(1)', { url: true, input: true }), 'run [[masked]]');
   assert.equal(text('see //beta.example.test/a/12345', { url: true }), 'see //beta.example.test/a/12345');
   assert.equal(text('see //shop.example.com/a/12345', { url: true }), 'see [[masked]]');
