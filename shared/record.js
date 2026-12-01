@@ -498,13 +498,15 @@
     rec[field] = r.runs;
   }
 
-  // A masked part of a URL as privacy.redactions counts it (M1): a query value is a query, a part masked
-  // for what it held (a keyword, a URL in it, a pattern) and the URL masked whole are a url.
+  // A masked part of a URL as privacy.redactions counts it (M1): an ID in the path is an id, a part starting with @ a
+  // user, a query value a query, and a part masked for what it held (a keyword, a URL in it, a pattern) and the URL
+  // masked whole a url.
   const URL_COUNT = Object.freeze({ id: 'id', user: 'user', v: 'query', url: 'url', masked: 'url' });
 
   /**
    * What privacy.redactions says (row M1, ADR 0007): the masked parts the recording holds now, counted
-   * from it alone - the steps' runs, typed values and URLs, the tool lists and the tester's texts. A part
+   * from it alone - the steps' runs, typed values and URLs, the tool lists and the tester's texts (the payload's
+   * startUrl is a step's URL, startUrlOf, already counted there; rec.startUrl is never sent). A part
    * kept because the tester chose to is no masked part and is not counted; a keyword masked inside one is
    * (keyword). A step that went is no longer counted. The worker sets it on every save (mutate).
    */
@@ -524,7 +526,6 @@
       if (v.treatment === 'kept') runs(v.text);
       else kinds.push(v.kind);
     };
-    url(rec?.startUrl);
     for (const s of rec?.steps || []) {
       url(s.url);
       url(s.target?.href);

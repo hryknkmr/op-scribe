@@ -168,8 +168,10 @@ test('privacy.redactions counts the masked parts the recording holds now: none f
   none.steps.push(R.cleanStep(fieldStep('pw', META.secret, {}, BETA, 'standard'), none, settings, fromTab(BETA)));
   assert.deepEqual(R.redactionsOf(none), { secret: 1, query: 1 });
   // Every masked part of a URL: a query value is a query, a part masked for what it held a url.
-  const urls = { startUrl: ['https://site-1.invalid/', { redacted: 'id' }, '/', { redacted: 'user' }, '/', { redacted: 'masked' }, '?a=', { redacted: 'v' }], steps: [{ url: [{ redacted: 'url', as: 'long' }] }] };
+  const urls = { steps: [{ url: ['https://site-1.invalid/', { redacted: 'id' }, '/', { redacted: 'user' }, '/', { redacted: 'masked' }, '?a=', { redacted: 'v' }] }, { url: [{ redacted: 'url', as: 'long' }] }] };
   assert.deepEqual(R.redactionsOf(urls), { id: 1, user: 1, url: 2, query: 1 });
+  // rec.startUrl is never sent (the payload's is a step's URL): it is not counted.
+  assert.deepEqual(R.redactionsOf({ startUrl: [{ redacted: 'url', as: 'long' }], steps: [] }), {});
   // A step that went is no longer counted.
   none.steps.length = 0;
   assert.deepEqual(R.redactionsOf(none), {});
