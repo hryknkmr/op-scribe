@@ -76,11 +76,12 @@
   const RULES = [
     // A URL written in a text is hidden whole (K4), first, so no rule below takes a piece of it. No alias: a text
     // reaches the worker from every side, and a recording-wide number in it would show a site the others (W8).
-    { kind: 'keyword', mark: 'masked', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'「」『』（）()、。]*[^\s<>"'「」『』（）()、。,.;:!?]|\bhttps?:[\\/]*(?=[\p{L}\p{N}])[^\s<>"'「」『』（）()、。]*[^\s<>"'「」『』（）()、。,.;:!?]|\bjavascript:[^\s]+|\bdata:[\w/+.-]*[;,][^\s]*/giu },
-    { kind: 'keyword', mark: 'masked', re: /(?<![\p{L}\p{N}:/\\.-])\/\/(?=[\p{N}._-]*\p{L})[\p{L}\p{N}_.-]+(?::\d+)?(?:[/?#][^\s<>"'「」『』（）()、。]*)?/gu },
+    { url: true, kind: 'keyword', mark: 'masked', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'「」『』（）()、。]*[^\s<>"'「」『』（）()、。,.;:!?]|\bhttps?:[\\/]*(?=[\p{L}\p{N}])[^\s<>"'「」『』（）()、。]*[^\s<>"'「」『』（）()、。,.;:!?]|\bjavascript:[^\s]+|\bdata:[\w/+.-]*[;,][^\s]*/giu },
+    { url: true, kind: 'keyword', mark: 'masked', re: /(?<![\p{L}\p{N}:/\\.-])\/\/(?=[\p{N}._-]*\p{L})[\p{L}\p{N}_.-]+(?::\d+)?(?:[/?#][^\s<>"'「」『』（）()、。]*)?/gu },
     // A relative URL with an id in its path, or a parameter that names a credential or an id.
-    { kind: 'keyword', mark: 'masked', re: /(?<![\p{L}\p{N}:/.-])\.{0,2}\/[\w.~%/-]*\d{5,}[\w.~%/-]*/gu },
+    { url: true, kind: 'keyword', mark: 'masked', re: /(?<![\p{L}\p{N}:/.-])\.{0,2}\/[\w.~%/-]*\d{5,}[\w.~%/-]*/gu },
     {
+      url: true,
       kind: 'keyword',
       mark: 'masked',
       re: /(?<![\p{L}\p{N}:/.-])[\w.~%/-]*\?[\w.~%-]+=[^\s<>"'「」『』（）()、。]*/gu,
@@ -211,6 +212,10 @@
    * Masks personal and confidential fragments in free text, as runs.
    * Masking runs before truncation so a cut can never expose half an address.
    * A "[[" from the source is broken up, so a rendering never shows one the page wrote (K1).
+   * What the tester chose to keep (ADR 0007), never in a commercial step (the caller's to decide):
+   *   opts.keepPatterns - the patterns that are not URLs (K3) are not applied
+   *   opts.keepUrl(text) - a URL written in the text (K4) stays when this says it may (urlMayStay)
+   * Keywords (K2) and K1 apply whatever is kept, to the text as written: nothing masked is ever put back.
    */
   function scrubText(input, opts = {}) {
     const kinds = [];
@@ -224,11 +229,13 @@
     // context they need ("token=abcd", "user@example.com" with "example" listed; review R30).
     let runs = [text];
     for (const rule of RULES) {
+      if (!rule.url && opts.keepPatterns) continue;
       runs = splitRuns(runs, (part) => {
         const out = [];
         let last = 0;
         for (const m of part.matchAll(rule.re)) {
           if (rule.accept && !rule.accept(m[0], m)) continue;
+          if (rule.url && opts.keepUrl?.(m[0])) continue;
           kinds.push(rule.kind);
           // A rule may keep the words before the value ("token=" in "token=abcd").
           out.push(part.slice(last, m.index), rule.keep ? rule.keep(...m) : '', redaction(rule.mark || rule.kind), rule.after ? rule.after(...m) : '');
@@ -416,6 +423,33 @@
   };
 
   /**
+   * What the tester chose to keep for a step (ADR 0007): opts.reveal ({ url, input, secret, text }, only
+   * true counts), and nothing at all in a commercial step (ADR 0001), whatever was chosen.
+   */
+  function revealFor(opts = {}) {
+    const chosen = opts.reveal || {};
+    const on = (k) => opts.env !== 'commercial' && opts.allCommercial !== true && chosen[k] === true;
+    return { url: on('url'), input: on('input'), secret: on('secret'), text: on('text') };
+  }
+
+  /**
+   * Whether a URL written in a text may stay as written (ADR 0007): url chosen, http(s) or relative to the
+   * page, no user:pass@ (U3), and a host that is not commercial (the URL's own host too; ADR 0001).
+   * A relative URL is on the page the step is on, whose environment the caller has already decided.
+   */
+  function urlMayStay(text, commercialHosts) {
+    const t = String(text);
+    if (/^(?:\.{0,2}\/(?!\/)|\?)/.test(t)) return true;
+    let url;
+    try { url = new URL(t.startsWith('//') ? `https:${t}` : t); } catch { return false; }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    if (url.username || url.password) return false;
+    const host = parsedHost(url.hostname);
+    return !ALIAS_HOST.test(host) && !hostAllowed(host, commercialHosts);
+  }
+  const urlKeeper = (opts, reveal) => (reveal.url ? (text) => urlMayStay(text, opts.commercialHosts) : undefined);
+
+  /**
    * The value of a form control as it may be stored. Runs inside the page so
    * typed text that must not be kept never reaches the extension at all.
    * opts.env is 'commercial' or 'standard' (ADR 0001).
@@ -428,6 +462,15 @@
     const text = raw == null ? '' : String(raw);
     const kind = cls.label || 'text';
     const kinds = text ? [kind] : [];
+    const reveal = revealFor(opts);
+    // What the tester chose to keep (ADR 0007): a secret or personal field's value as runs, with only
+    // keywords masked, within its own limit. Never in commercial (revealFor gives nothing there).
+    const revealedField = { secret: reveal.secret, pii: reveal.input }[field];
+    if (revealedField) {
+      if (!text) return { value: typed.kept(field, []), kinds: [] };
+      const r = scrubText(text, { keywords: opts.keywords, maxLength: LIMITS.revealedKept[field], keepPatterns: true, keepUrl: urlKeeper(opts, reveal) });
+      return { value: typed.kept(field, r.runs), kinds: r.kinds };
+    }
     // Secret fields are redacted even when empty (rows I2, I3); personal fields keep the
     // length in commercial (0 when cleared) and are redacted in standard (I4); commercial
     // free text is a length even when cleared (I8).
@@ -435,7 +478,7 @@
     if (treatment === 'redacted') return { value: typed.redacted(field, kind), kinds };
     if (treatment === 'length') return { value: typed.length(field, kind, text), kinds };
     if (!text) return { value: typed.kept(field, []), kinds: [] };
-    const r = scrubText(text, { keywords: opts.keywords, maxLength: KEPT_LIMIT[field] });
+    const r = scrubText(text, { keywords: opts.keywords, maxLength: KEPT_LIMIT[field], keepPatterns: reveal.input, keepUrl: urlKeeper(opts, reveal) });
     return { value: typed.kept(field, r.runs), kinds: r.kinds };
   }
 
@@ -497,6 +540,9 @@
    */
   function maskArgs(value, opts = {}) {
     const commercial = opts.env === 'commercial';
+    // ADR 0007: with input chosen, a string is kept with only keywords masked and a finite number is kept
+    // whatever its size. A key that names a credential or personal data is redacted whole all the same (W1).
+    const reveal = revealFor(opts);
     return walkArgs(value, {
       keywords: opts.keywords,
       isLeaf: (node) => node === null || typeof node !== 'object',
@@ -505,13 +551,13 @@
         // text or a number is redacted below, never turned into null (W4; review R24).
         if (node === null || typeof node === 'boolean') return node;
         if (typeof node === 'number') {
-          return !commercial && Number.isFinite(node) && Math.abs(node) < LIMITS.keptNumber
+          return !commercial && Number.isFinite(node) && (reveal.input || Math.abs(node) < LIMITS.keptNumber)
             ? typed.keptNumber(node)
             : typed.redacted('arg', 'number');
         }
         if (typeof node !== 'string') return typed.redacted('arg', 'value');
         if (commercial) return typed.length('arg', 'text', node);
-        return typed.kept('arg', scrubText(node, { keywords: opts.keywords, maxLength: KEPT_LIMIT.arg }).runs);
+        return typed.kept('arg', scrubText(node, { keywords: opts.keywords, maxLength: KEPT_LIMIT.arg, keepPatterns: reveal.input, keepUrl: urlKeeper(opts, reveal) }).runs);
       }
     });
   }
@@ -596,6 +642,9 @@
 
     const host = parsedHost(url.hostname);
     const commercial = ctx.env === 'commercial' || ctx.allCommercial === true || hostAllowed(host, ctx.commercialHosts);
+    // ADR 0007: url chosen and the URL not commercial, by its step and by its own host: the real host,
+    // and the path, query and fragment as written but for keywords (K2), which are masked part by part.
+    if (!commercial && ctx.reveal?.url === true && !ALIAS_HOST.test(host)) return revealedUrl(url, host, ctx);
     let origin;
     // The origin of the normalized host, so "example.com." and "example.com" are one site (U4; review R24).
     const port = url.port ? `:${url.port}` : '';
@@ -665,6 +714,37 @@
     // A URL too long to send is redacted as a whole rather than cut (row U1).
     // origin: the site as the recording names it (real or alias), also when the URL is redacted whole for its length.
     if ([...renderRuns(runs)].length > LIMITS.url) return { url: whole('long'), kinds: [...kinds, 'url'], origin };
+    return { url: runs, kinds, origin };
+  }
+
+  /** A URL kept as written (ADR 0007): what scrubUrl returns, with only keywords masked, and its U1 limit. */
+  function revealedUrl(url, host, ctx) {
+    const kinds = [];
+    const origin = `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}`;
+    // Each part of the URL as the parser writes it; a part with a keyword in it (decoded) is masked whole.
+    const part = (raw, decoded = decodeDeep(raw).text) => {
+      if (scrubText(decoded, { keywords: ctx.keywords, keepPatterns: true, keepUrl: () => true }).kinds.length) {
+        kinds.push('keyword');
+        return redaction('masked');
+      }
+      // The parser leaves [ and ] as they are; encoded, a page's "[[secret]]" never reads as ours (K1).
+      return raw.replace(/\[/g, '%5B').replace(/\]/g, '%5D');
+    };
+    const parts = [origin];
+    url.pathname.split('/').forEach((seg, i) => {
+      if (i > 0) parts.push('/');
+      if (seg) parts.push(part(seg));
+    });
+    if (url.search) {
+      parts.push('?');
+      url.search.slice(1).split('&').forEach((pair, i) => {
+        if (i > 0) parts.push('&');
+        if (pair) parts.push(part(pair));
+      });
+    }
+    if (url.hash) parts.push('#', part(url.hash.slice(1)));
+    const runs = joinRuns(parts);
+    if ([...renderRuns(runs)].length > LIMITS.url) return { url: [{ redacted: 'url', as: 'long' }], kinds: [...kinds, 'url'], origin };
     return { url: runs, kinds, origin };
   }
 
@@ -799,6 +879,8 @@
 
   const api = {
     defaults,
+    revealFor,
+    urlMayStay,
     scrubText,
     scrubRuns,
     cutRuns,

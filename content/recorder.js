@@ -151,7 +151,14 @@
     };
   }
 
-  const maskOptions = () => ({ env: config.commercial ? 'commercial' : 'standard', keywords: config.keywords });
+  // What the tester chose to keep and the commercial hosts it never applies to (ADR 0007), as the worker
+  // told this tab; none told, nothing kept. The worker decides it all again for every step.
+  const maskOptions = () => ({
+    env: config.commercial ? 'commercial' : 'standard',
+    keywords: config.keywords,
+    reveal: config.reveal,
+    commercialHosts: config.commercialHosts
+  });
 
   // ------------------------------------------------------------------ steps
 

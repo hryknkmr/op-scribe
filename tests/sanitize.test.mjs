@@ -511,3 +511,84 @@ test('aliasedHosts reads each aliased origin\'s host as the masking does (K5, #5
   assert.deepEqual(S.aliasedHosts(aliases), ['shop.example.com', 'xn--r8jz45g.test']);
   assert.deepEqual(S.aliasedHosts(undefined), []);
 });
+
+// ------------------------------------------------ ADR 0007: what the tester chose to keep
+
+const all = { url: true, input: true, secret: true, text: true };
+const valueOf = (raw, meta, opts) => {
+  const v = S.maskFieldValue(raw, meta, opts).value;
+  return v.treatment === 'kept' ? { ...v, text: S.renderRuns(v.text) } : v;
+};
+
+test('a secret or personal field is kept as typed only when its category is chosen, and never in commercial (ADR 0007)', () => {
+  const standard = { env: 'standard', keywords: [] };
+  assert.deepEqual(valueOf('hunter2', { type: 'password' }, { ...standard, reveal: { secret: true } }), { treatment: 'kept', field: 'secret', text: 'hunter2' });
+  assert.equal(valueOf('hunter2', { type: 'password' }, { ...standard, reveal: { input: true, url: true, text: true } }).treatment, 'redacted');
+  assert.equal(valueOf('hunter2', { type: 'password' }, { ...standard, reveal: { secret: 'yes' } }).treatment, 'redacted');
+  assert.equal(valueOf('hunter2', { type: 'password' }, { env: 'commercial', keywords: [], reveal: all }).treatment, 'redacted');
+  assert.deepEqual(valueOf('alice@example.com', { type: 'email' }, { ...standard, reveal: { input: true } }), { treatment: 'kept', field: 'pii', text: 'alice@example.com' });
+  assert.equal(valueOf('alice@example.com', { type: 'email' }, { ...standard, reveal: { secret: true } }).treatment, 'redacted');
+  assert.equal(valueOf('alice@example.com', { type: 'email' }, { env: 'commercial', keywords: [], reveal: all }).treatment, 'length');
+  // Free text: its patterns are kept with input, masked without.
+  assert.equal(valueOf('問い合わせ user@example.com', { type: 'text' }, { ...standard, reveal: { input: true } }).text, '問い合わせ user@example.com');
+  assert.equal(valueOf('問い合わせ user@example.com', { type: 'text' }, standard).text, '問い合わせ [[email]]');
+});
+
+test('a kept value still has its keywords masked, and is cut at its own limit (ADR 0007)', () => {
+  const opts = { env: 'standard', keywords: ['Acme'], reveal: { secret: true, input: true } };
+  assert.equal(valueOf('xAcme99', { type: 'password' }, opts).text, 'x[[masked]]99');
+  const { cut } = require('../shared/limits.js');
+  const long = valueOf('p'.repeat(500), { type: 'password' }, opts).text;
+  assert.ok(long.endsWith('…') && [...long].length === cut(128), long);
+  const pii = valueOf('n'.repeat(500), { type: 'email' }, opts).text;
+  assert.ok(pii.endsWith('…') && [...pii].length === cut(200), pii);
+});
+
+test('a URL in a kept text follows url: kept only when chosen, http(s), without user:pass, and not on a commercial host (ADR 0007)', () => {
+  const opts = (reveal) => ({ env: 'standard', keywords: [], commercialHosts: ['shop.example.com'], reveal });
+  const text = (raw, reveal) => valueOf(raw, { type: 'text' }, opts(reveal)).text;
+  assert.equal(text('see https://beta.example.test/a/12345?token=x', { url: true }), 'see https://beta.example.test/a/12345?token=x');
+  assert.equal(text('see https://beta.example.test/a/12345?token=x', { input: true }), 'see [[masked]]');
+  assert.equal(text('see https://shop.example.com/a?b=1', { url: true, input: true }), 'see [[masked]]');
+  assert.equal(text('see https://u:p@beta.example.test/', { url: true }), 'see [[masked]]');
+  assert.equal(text('run javascript:alert(1)', { url: true, input: true }), 'run [[masked]]');
+  // The outer value first: a password not chosen is redacted whole, whatever URL is in it.
+  assert.equal(valueOf('https://beta.example.test/reset', { type: 'password' }, opts({ url: true })).treatment, 'redacted');
+});
+
+test('a URL is kept as written when url is chosen: the real host, its path, query and fragment, keywords masked (ADR 0007)', () => {
+  const ctx = (extra) => ({ aliases: {}, keywords: ['Acme'], commercialHosts: ['shop.example.com'], reveal: { url: true }, ...extra });
+  assert.equal(urlOf('https://beta.example.test/users/12345?token=abc&x=1#/edit/9', ctx()).url, 'https://beta.example.test/users/12345?token=abc&x=1#/edit/9');
+  assert.equal(urlOf('https://beta.example.test/Acme/1?team=Acme', ctx()).url, 'https://beta.example.test/[[masked]]/1?[[masked]]');
+  assert.equal(urlOf('https://user:pw@beta.example.test/a', ctx()).url, 'https://beta.example.test/a');
+  // A commercial host, by the step or by its own name: the usual masking and an alias.
+  assert.equal(urlOf('https://shop.example.com/users/12345', ctx()).url, 'https://site-1.invalid/users/[[id]]');
+  assert.equal(urlOf('https://beta.example.test/users/12345', ctx({ env: 'commercial' })).url, 'https://site-1.invalid/users/[[id]]');
+  assert.equal(urlOf('https://beta.example.test/users/12345', ctx({ reveal: { input: true } })).url, 'https://site-1.invalid/users/[[id]]');
+  assert.equal(urlOf(`https://beta.example.test/${'a'.repeat(3000)}`, ctx()).url, '[[url:long]]');
+});
+
+test('WebMCP arguments with input chosen keep their strings and numbers, but not what a credential key holds (ADR 0007)', () => {
+  const args = { query: 'user@example.com', count: 12345678, password: 'hunter2', nested: { id: 'x' } };
+  const masked = S.maskArgs(args, { env: 'standard', keywords: [], reveal: { input: true, secret: true } });
+  assert.deepEqual(S.renderRuns(masked.query.text), 'user@example.com');
+  assert.deepEqual(masked.count, { treatment: 'kept', field: 'arg', number: 12345678 });
+  assert.equal(masked.password.treatment, 'redacted');
+  const plain = S.maskArgs(args, { env: 'standard', keywords: [] });
+  assert.equal(S.renderRuns(plain.query.text), '[[email]]');
+  assert.equal(plain.count.treatment, 'redacted');
+  const commercial = S.maskArgs(args, { env: 'commercial', keywords: [], reveal: { input: true } });
+  assert.equal(commercial.query.treatment, 'length');
+});
+
+test('a secret or personal field kept is allowed only with a standard context that chose its category (ADR 0007)', () => {
+  const { typedAllowed } = require('../shared/limits.js');
+  assert.equal(typedAllowed('kept', 'secret', undefined), false);
+  assert.equal(typedAllowed('kept', 'secret', undefined, { env: 'standard', reveal: { secret: true } }), true);
+  assert.equal(typedAllowed('kept', 'secret', undefined, { env: 'commercial', reveal: { secret: true } }), false);
+  assert.equal(typedAllowed('kept', 'secret', undefined, { env: 'standard', reveal: { input: true } }), false);
+  assert.equal(typedAllowed('kept', 'pii', undefined, { env: 'standard', reveal: { input: true } }), true);
+  assert.equal(typedAllowed('kept', 'pii', undefined, { env: 'standard', reveal: { input: 1 } }), false);
+  assert.equal(typedAllowed('kept', 'file', undefined, { env: 'standard', reveal: { input: true, secret: true } }), false);
+  assert.equal(typedAllowed('kept', 'text', undefined), true);
+});
