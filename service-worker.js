@@ -16,7 +16,7 @@ importScripts('shared/limits.js', 'shared/sanitize.js', 'shared/describe.js', 's
 const { cleanLine, scrubUrl, defaults } = self.OpScribeSanitize;
 const { LIMITS, renderRuns } = self.OpScribeLimits;
 const { humanize } = self.OpScribeDescribe;
-const { policyOf, envOf, addStep, fitRecord, guardReply, webmcpReply, setVerdict, setRecordingText, endAt, countKinds, usageOf, USAGE_RESERVE_BYTES } = self.OpScribeRecord;
+const { policyOf, revealsAny, envOf, addStep, fitRecord, guardReply, webmcpReply, setVerdict, setRecordingText, endAt, countKinds, usageOf, USAGE_RESERVE_BYTES } = self.OpScribeRecord;
 
 const REC_KEY = 'opsRecording';
 const SETTINGS_KEY = 'opsSettings';
@@ -410,11 +410,13 @@ const firstPage = (tabId, url) => mutate(async (rec) => {
 });
 
 /**
- * Origin as it appears in the recording (real if allowlisted, otherwise its alias), or null
- * for a site the recording does not hold (past the alias limit, K5).
+ * Origin as it appears in the recording (real if allowlisted or kept, otherwise its alias), or null
+ * for a site the recording does not hold (past the alias limit, K5). The environment is the sender's,
+ * as its steps have it: a site the tester chose to keep is kept only where its steps keep it (ADR 0007).
  */
-function siteOf(rec, settings, origin, aliases = { ...rec.aliases }) {
-  const { url } = scrubUrl(`${origin}/`, { ...rec.policy, keywords: settings.keywords, aliases });
+function siteOf(rec, settings, sender, aliases = { ...rec.aliases }) {
+  const env = envOf([sender.tab?.url, sender.url], rec.policy);
+  const { url } = scrubUrl(`${sender.origin}/`, { ...rec.policy, keywords: settings.keywords, aliases, env });
   if (url.length !== 1 || typeof url[0] !== 'string') return null;
   try { return new URL(url[0]).origin; } catch { return null; }
 }
@@ -422,7 +424,7 @@ function siteOf(rec, settings, origin, aliases = { ...rec.aliases }) {
 async function webmcpRequest(rec, sender, { op, args }) {
   if (!isRecordingTab(rec, sender.tab?.id)) return { reply: { ok: false, error: 'NOT_RECORDING' } };
   const settings = await getSettings();
-  const site = siteOf(rec, settings, sender.origin);
+  const site = siteOf(rec, settings, sender);
   // A site past the alias limit is not recorded (K5): there is nothing to tell it or add from it.
   if (!site) return { reply: { ok: false, error: 'NOT_RECORDING' } };
   // Steps on other sites are never handed to this page; every answer goes through the final scan (W8, E6).
@@ -435,6 +437,8 @@ async function webmcpRequest(rec, sender, { op, args }) {
     const { step, changed } = addStep(rec, { type: 'note', note, source: 'agent', pageUrl: sender.url || sender.tab?.url }, settings, fromOf(sender, rec));
     // Past the limit of what the page may report, nothing is added (W7); the recording keeps its trimmed mark (ADR 0005).
     if (!step) return { ...(changed && { save: rec }), reply: { ok: false, error: 'NOT_RECORDED' } };
+    // A recording that keeps what the tester chose does not hand the note back (W8, ADR 0007): it is added all the same.
+    if (revealsAny(rec)) return { save: rec, reply: { ok: true } };
     // The note as the page's agent reads it: rendered with ‹…› labels, never [[…]] (E6, #28).
     const added = humanize(renderRuns(step.note));
     return { save: rec, reply: guardReply({ ok: true, added }, rec, settings) };
@@ -456,8 +460,11 @@ const hello = (tabId, sender) => mutate(async (rec) => {
   if (!isRecordingTab(rec, tabId) || rec.id === stopping) return { reply: { active: false } };
   const settings = await getSettings();
   const commercial = envOf([sender.tab?.url, sender.url], rec.policy) === 'commercial';
+  // What the tester chose to keep, none on a commercial tab, and the commercial hosts a URL is never kept on
+  // (ADR 0007). The recorder masks with these; the worker decides every step again all the same.
+  const reveal = Object.fromEntries(Object.entries(rec.policy.reveal || {}).map(([k, v]) => [k, !commercial && v === true]));
   // Which recording: every later message names it, so one sent for an earlier recording never lands in this one (#9).
-  const reply = { active: true, config: { recording: rec.id, commercial, keywords: settings.keywords } };
+  const reply = { active: true, config: { recording: rec.id, commercial, keywords: settings.keywords, reveal, commercialHosts: rec.policy.commercialHosts } };
   if (tabId !== rec.tabId || rec.attached) return { reply };
   rec.attached = true;
   return { save: rec, reply };
@@ -515,7 +522,7 @@ async function handle(message, sender) {
       }
       if (type === 'WEBMCP_TOOLS') {
         // The alias is kept: rec.webmcpTools is stored under it, and the next new site would take it otherwise.
-        const site = siteOf(rec, settings, sender.origin, rec.aliases);
+        const site = siteOf(rec, settings, sender, rec.aliases);
         // A site past the alias limit is not recorded (K5): neither are its tools.
         if (!site) return { reply: { ok: true } };
         // The payload holds tools for at most toolList sites (row W6).

@@ -939,3 +939,25 @@ test('keywords added mid-recording are told to every tab of the recording, which
   await listeners.storageChanged({ opsSettings: { newValue: { keywords: ['Beta'] } } }, 'local');
   assert.deepEqual(control.toTabs, [], 'no recording, no tab told');
 });
+
+test('a recorder is told what the recording keeps, nothing on a commercial tab, and the page gets no note back (ADR 0007, W8)', async () => {
+  const { send, hello, control, session } = worker();
+  await startAt(send);
+  await control.hello;
+  // Nothing chosen: all four false (the panel cannot choose yet).
+  assert.deepEqual({ ...(await hello()).config.reveal }, { url: false, input: false, secret: false, text: false });
+  session.opsRecording.policy = { ...session.opsRecording.policy, reveal: { url: true, input: false, secret: true, text: false }, commercialHosts: ['shop.example.com'] };
+  const config = (await hello()).config;
+  assert.deepEqual({ ...config.reveal }, { url: true, input: false, secret: true, text: false });
+  assert.deepEqual([...config.commercialHosts], ['shop.example.com']);
+  const page = { tab: { id: 7, url: 'https://example.com/' }, url: 'https://example.com/', origin: 'https://example.com' };
+  const reply = await send({ from: 'op-scribe/content', type: 'WEBMCP_REQUEST', detail: { op: 'expect', args: { text: '表示される' } } }, page);
+  assert.deepEqual({ ...reply }, { ok: true });
+  assert.equal(session.opsRecording.steps.at(-1).type, 'note', 'the expectation is added all the same');
+  const repro = await send({ from: 'op-scribe/content', type: 'WEBMCP_REQUEST', detail: { op: 'reproduction' } }, page);
+  assert.equal(repro.error, 'REVEALED');
+  // A commercial tab is told nothing is kept.
+  const prod = await send({ from: 'op-scribe/content', type: 'HELLO' }, { tab: { id: 7, url: 'https://shop.example.com/' }, url: 'https://shop.example.com/' });
+  assert.equal(prod.config.commercial, true);
+  assert.deepEqual({ ...prod.config.reveal }, { url: false, input: false, secret: false, text: false });
+});

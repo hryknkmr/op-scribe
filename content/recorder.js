@@ -211,8 +211,10 @@
       watch.before.set(el, text);
       watch.sent.add(text);
       // Not emit: a notice is not an operation, and lastStep decides what an operation explains.
-      // Masked and cut here, so the worker gets only what may be kept, as runs (T7).
-      send('STEP', { type: 'notice', pageUrl: location.href, notice: S.cleanLine(text, { keywords: config.keywords, maxLength: globalThis.OpScribeLimits.LIMITS.notice }).runs, level: noticeLevel(el) });
+      // Masked and cut here, so the worker gets only what may be kept, as runs (T7); what the tester chose
+      // to keep (text, url) is kept, as the worker keeps it (ADR 0007).
+      const keep = S.keepFor(maskOptions(), 'text');
+      send('STEP', { type: 'notice', pageUrl: location.href, notice: S.cleanLine(text, { keywords: config.keywords, maxLength: globalThis.OpScribeLimits.LIMITS.notice, ...keep }).runs, level: noticeLevel(el) });
     }
   }
 

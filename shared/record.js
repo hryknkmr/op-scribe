@@ -13,8 +13,8 @@
   'use strict';
 
   const S = root.OpScribeSanitize || require('./sanitize.js');
-  const { LIMITS, STEP_RULES, REDACTION_KINDS, typedAllowed, renderRuns, ellipsize, ALIAS_HOST } = root.OpScribeLimits || require('./limits.js');
-  const { scrubText, scrubRuns, runKinds, cleanLine, oneLine, scrubUrl, hostAllowed, parsedHost, typed, classifyField, fieldTreatment, walkArgs } = S;
+  const { LIMITS, STEP_RULES, REDACTION_KINDS, REVEAL_CATEGORIES, typedAllowed, renderRuns, ellipsize, ALIAS_HOST } = root.OpScribeLimits || require('./limits.js');
+  const { scrubText, scrubRuns, runKinds, cleanLine, oneLine, scrubUrl, hostAllowed, parsedHost, typed, classifyField, fieldTreatment, walkArgs, revealFor, keepFor } = S;
 
   const NOTE_KINDS = new Set(['bug', 'question', 'idea', 'next']);
   const STEP_TYPES = new Set(Object.keys(STEP_RULES));
@@ -31,8 +31,10 @@
    * The recording's fixed host lists, taken from the settings when it started.
    * A name longer than a host can be (253) is no host and is left out; the panel
    * saves at most LIMITS.hosts names a list, so the recording stays bounded (review R41).
+   * chosen: what the tester chose to keep for this recording (ADR 0007), made again here as four booleans,
+   * only a true counting; nothing chosen is the default. Fixed for the whole recording, like the host lists.
    */
-  function policyOf(settings) {
+  function policyOf(settings, chosen = {}) {
     const list = (names) => [...new Set((names || []).map(String))].filter((h) => [...h].length <= LIMITS.host);
     const commercial = list(settings.commercialHosts);
     return {
@@ -41,9 +43,15 @@
       // every step is commercial, the strict side, rather than some production host left out (review R42).
       allCommercial: commercial.length > LIMITS.hosts,
       // Fewer allowed names only alias more hosts: cutting this list is the strict side.
-      hostAllowlist: list(settings.hostAllowlist).slice(0, LIMITS.hosts)
+      hostAllowlist: list(settings.hostAllowlist).slice(0, LIMITS.hosts),
+      reveal: revealOf(chosen)
     };
   }
+
+  /** Four booleans, true only for a category given as true (ADR 0007). */
+  const revealOf = (chosen) => Object.fromEntries(REVEAL_CATEGORIES.map((k) => [k, chosen?.[k] === true]));
+  /** Whether the tester chose to keep anything in this recording (ADR 0007): such a recording is never sent. */
+  const revealsAny = (rec) => REVEAL_CATEGORIES.some((k) => rec?.policy?.reveal?.[k] === true);
 
   const hostOf = (url) => {
     try { return parsedHost(new URL(url).hostname); } catch { return ''; }
@@ -61,7 +69,7 @@
    * A typed value from the content script, checked and masked again. Anything
    * that is not a well-formed typed value is redacted, never kept.
    */
-  function cleanValue(value, env, settings, kinds, field = null) {
+  function cleanValue(value, env, settings, kinds, field = null, keep = {}) {
     const fail = (f) => {
       kinds.push('v');
       return f === 'file' ? typed.file(0) : typed.redacted(f, 'v');
@@ -69,7 +77,8 @@
     if (!value || typeof value !== 'object' || typeof value.treatment !== 'string') return fail(field || 'text');
     const f = field || (FIELDS.has(value.field) ? value.field : 'text');
     // Only a field and kind the masking makes (TYPED_SCHEMA); anything else is redacted.
-    if (!typedAllowed(value.treatment, f, value.kind)) return fail(f);
+    // keep.context lets a secret or personal value be kept: a standard step of a recording that chose it (ADR 0007).
+    if (!typedAllowed(value.treatment, f, value.kind, keep.context)) return fail(f);
     const { kind } = value;
     switch (value.treatment) {
       case 'redacted':
@@ -80,14 +89,21 @@
         return { treatment: 'length', field: f, kind, length: Math.min(value.length, LIMITS.typedLength) };
       case 'kept': {
         if (f === 'arg' && typeof value.number === 'number') {
-          return env !== 'commercial' && Number.isFinite(value.number) && Math.abs(value.number) < LIMITS.keptNumber
+          return env !== 'commercial' && Number.isFinite(value.number) && (keep.reveal?.input === true || Math.abs(value.number) < LIMITS.keptNumber)
             ? typed.keptNumber(value.number)
             : typed.redacted('arg', 'number');
         }
-        if (f === 'secret' || f === 'pii' || f === 'file') return fail(f);
+        if (f === 'file') return fail(f);
+        // A secret or personal value is here only when typedAllowed let it be (ADR 0007): kept with its patterns.
+        const revealed = f === 'secret' || f === 'pii';
         // Runs (#28): each string masked again, each masked part kept if it is one the masking makes.
         const found = [];
-        const runs = scrubRuns(value.text, { keywords: settings.keywords, maxLength: KEPT_LIMIT[f] }, found);
+        const runs = scrubRuns(value.text, {
+          keywords: settings.keywords,
+          maxLength: revealed ? LIMITS.revealedKept[f] : KEPT_LIMIT[f],
+          keepPatterns: revealed || keep.reveal?.input === true,
+          keepUrl: keep.keepUrl
+        }, found);
         if (!runs) return fail(f);
         if (!runs.length && env === 'commercial' && (f === 'text' || f === 'arg')) return typed.length(f, 'text', '');
         if (!runs.length) return typed.kept(f, []);
@@ -107,17 +123,18 @@
    * the same limits, and a credential or personal key redacts its whole
    * subtree, whatever arrives. Typed leaves are checked again.
    */
-  function cleanArgs(node, env, settings, kinds) {
+  function cleanArgs(node, env, settings, kinds, keep) {
     return walkArgs(node, {
       keywords: settings.keywords,
       isLeaf: (n) => n === null || typeof n !== 'object' || typeof n.treatment === 'string',
-      leaf: (n) => {
+      leaf: (n, masked) => {
         if (n === null || typeof n === 'boolean') return n;
         // Redacted and length-only values are counted once, by countArgs; here only what
         // masking found inside kept text.
         if (n && typeof n === 'object') {
           const found = [];
-          const value = cleanValue(n, env, settings, found, 'arg');
+          // Under a key of the masked form nothing chosen is kept: what the key was is not known here (W1, ADR 0007).
+          const value = cleanValue(n, env, settings, found, 'arg', masked ? { context: keep?.context } : keep);
           if (value.treatment === 'kept') kinds.push(...found);
           return value;
         }
@@ -152,7 +169,7 @@
    * has no raw value to make the right one from. The names are not stored.
    * Returns the typed value, or null to drop the step.
    */
-  function fieldValue(raw, env, settings, kinds) {
+  function fieldValue(raw, env, settings, kinds, keep, chosen) {
     const meta = raw.field;
     if (!meta || typeof meta !== 'object') return null;
     const names = { inSearch: meta.inSearch === true };
@@ -167,17 +184,22 @@
     const field = FIELD_OF[cls.kind];
     const value = raw.value;
     if (!value || typeof value !== 'object' || value.field !== field) return null;
-    if ((cls.kind === 'secret' || cls.kind === 'pii') && value.kind !== cls.label) return null;
+    // A kept value has no kind (typed.kept): whether it may be kept at all is decided below (ADR 0007).
+    if ((cls.kind === 'secret' || cls.kind === 'pii') && value.treatment !== 'kept' && value.kind !== cls.label) return null;
     // The treatment the content script gives this field in one environment or the other
     // (fieldTreatment, review R22). It may have judged the environment otherwise: a value
     // looser than this step's environment allows is made strict, never kept looser.
-    const expected = fieldTreatment(cls, env);
-    if (![fieldTreatment(cls, 'commercial'), fieldTreatment(cls, 'standard')].includes(value.treatment)) return null;
+    // A secret or personal value may be kept when the recording chose its category (ADR 0007): kept is
+    // expected in a standard step, and made strict in a commercial one, like any value looser than it may be.
+    const revealable = { secret: chosen.secret, pii: chosen.input }[field] === true;
+    const revealed = { secret: keep.reveal.secret, pii: keep.reveal.input }[field] === true;
+    const expected = revealed ? 'kept' : fieldTreatment(cls, env);
+    if (![fieldTreatment(cls, 'commercial'), fieldTreatment(cls, 'standard'), ...(revealable ? ['kept'] : [])].includes(value.treatment)) return null;
     if (STRICTNESS[value.treatment] < STRICTNESS[expected]) {
       kinds.push(cls.label || 'v');
       return typed.redacted(field, cls.label || 'v');
     }
-    return cleanValue(value, env, settings, kinds, field);
+    return cleanValue(value, env, settings, kinds, field, keep);
   }
 
   /** The tester's expectation (ADR 0005): a note without a kind, written in the side panel. */
@@ -217,11 +239,18 @@
     // What a page shows is not kept from a commercial page, whatever the content script sent (T7).
     if (type === 'notice' && env === 'commercial') return null;
     const ctx = { ...policy, aliases: rec.aliases, keywords: settings.keywords, env };
+    // What the tester chose to keep, for this step (ADR 0007): nothing in a commercial step (revealFor).
+    // context is what typedAllowed reads: only this worker and checkPayload make one.
+    const chosen = revealOf(policy.reveal);
+    const reveal = revealFor({ reveal: chosen, env });
+    const keepOf = (category) => keepFor({ reveal: chosen, env, commercialHosts: policy.commercialHosts }, category);
+    const keep = { reveal, context: { env, reveal: chosen }, keepUrl: keepOf('input').keepUrl };
     const kinds = [];
     // The real hosts this recording knows: page text that names one cannot leave (T3, T7, K5).
     const knownHosts = () => [...S.aliasedHosts(rec.aliases), ...policy.commercialHosts.map((h) => String(h).replace(/^\*\./, ''))].filter(Boolean);
-    const text = (value, maxLength) => {
-      const r = cleanLine(value, { keywords: settings.keywords, maxLength });
+    // A page's text (category text) keeps what the tester chose; the panel's and a tool's name keep nothing (ADR 0007).
+    const text = (value, maxLength, category) => {
+      const r = cleanLine(value, { keywords: settings.keywords, maxLength, ...(category && keepOf(category)) });
       kinds.push(...r.kinds);
       return r.runs;
     };
@@ -253,7 +282,7 @@
       step.target = {};
       if (is(TOKEN, t.role)) step.target.role = t.role;
       if (is(TOKEN, t.tag)) step.target.tag = t.tag;
-      if (t.name) step.target.name = text(t.name, LIMITS.name);
+      if (t.name) step.target.name = text(t.name, LIMITS.name, 'text');
       // A selector is a locator, not prose: if anything had to be masked, drop it entirely.
       if (t.selector) {
         const r = scrubText(oneLine(t.selector), { keywords: settings.keywords });
@@ -266,7 +295,7 @@
       if (t.href) step.target.href = url(t.href);
     }
     if (type === 'input' || type === 'select') {
-      const value = fieldValue(raw, env, settings, kinds);
+      const value = fieldValue(raw, env, settings, kinds, keep, chosen);
       if (!value) return null;
       step.value = value;
     }
@@ -278,23 +307,25 @@
       step.ok = raw.ok !== false;
       step.source = 'agent';
       if (raw.args !== undefined) {
-        step.args = cleanArgs(raw.args, env, settings, kinds);
+        step.args = cleanArgs(raw.args, env, settings, kinds, keep);
         // The content script sends no kinds for arguments: count what the arguments hold now (M1).
         countArgs(step.args, kinds);
       }
     }
     if (type === 'note') {
-      step.note = text(raw.note, LIMITS.note);
+      // The page's agent's note is the page's text (ADR 0007); a note written in the panel is not.
+      step.note = text(raw.note, LIMITS.note, source === 'agent' ? 'text' : undefined);
       if (NOTE_KINDS.has(raw.kind)) step.kind = raw.kind;
       // The tester's expectation gets an id of its own, never one that arrived (ADR 0005).
       if (isExpectation(step)) step.ref = newRef(rec);
     }
     if (type === 'notice') {
       // Runs (#28), masked in the page and again here; anything else is refused.
-      const runs = scrubRuns(raw.notice, { keywords: settings.keywords, maxLength: LIMITS.notice });
+      const runs = scrubRuns(raw.notice, { keywords: settings.keywords, maxLength: LIMITS.notice, ...keepOf('text') });
       if (!runs || !renderRuns(runs).trim()) return null;
       step.notice = runs.map((p) => (typeof p === 'string' ? oneLine(p) : p));
-      if (S.finalScan({ notice: step.notice }, { hosts: knownHosts() }).length) return null;
+      // What the tester chose to keep in a notice is not a find here (ADR 0007); a real host it names still is (K5).
+      if (S.finalScan({ notice: step.notice }, { hosts: knownHosts(), ...keepOf('text') }).length) return null;
       // The content script sends no kinds for a notice: count every masked part it holds (M1).
       kinds.push(...runKinds(step.notice));
       if (NOTICE_LEVELS.has(raw.level)) step.level = raw.level;
@@ -373,9 +404,13 @@
   function webmcpReply(rec, settings, recordedSite, op) {
     const D = root.OpScribeDescribe || require('./describe.js');
     const { site, steps: own } = localAliases(recordedSite, rec.steps.filter((s) => s.site === recordedSite));
+    // A recording that keeps what the tester chose gives the page nothing made from what it holds (W8, ADR 0007):
+    // the page's script reads every reply, and what was kept may leave only by saving or copying it.
+    const revealed = revealsAny(rec);
     if (op === 'status') {
-      return guardReply({ ok: true, recording: true, site, stepsOnThisSite: own.length }, rec, settings);
+      return guardReply({ ok: true, recording: true, ...(!revealed && { site }), stepsOnThisSite: own.length }, rec, settings);
     }
+    if (op === 'reproduction' && revealed) return { ok: false, error: 'REVEALED' };
     if (op === 'reproduction') {
       // No recording id: one id handed to every site would tie them together (W8; review of #37 R4).
       const scoped = { ...rec, id: undefined, steps: own, startUrl: own[0]?.url };
@@ -555,7 +590,7 @@
   const endAt = (rec, now = Date.now()) => Math.max(now, rec.startedAt);
 
   const api = {
-    policyOf, envOf, oneLine, cleanStep, appendStep, addStep, fitRecord, guardReply, webmcpReply,
+    policyOf, revealsAny, envOf, oneLine, cleanStep, appendStep, addStep, fitRecord, guardReply, webmcpReply,
     isExpectation, setVerdict, setRecordingText, endAt, countKinds, usageOf, USAGE_RESERVE_BYTES
   };
   root.OpScribeRecord = api;
