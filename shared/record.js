@@ -127,13 +127,14 @@
     return walkArgs(node, {
       keywords: settings.keywords,
       isLeaf: (n) => n === null || typeof n !== 'object' || typeof n.treatment === 'string',
-      leaf: (n) => {
+      leaf: (n, masked) => {
         if (n === null || typeof n === 'boolean') return n;
         // Redacted and length-only values are counted once, by countArgs; here only what
         // masking found inside kept text.
         if (n && typeof n === 'object') {
           const found = [];
-          const value = cleanValue(n, env, settings, found, 'arg', keep);
+          // Under a key of the masked form nothing chosen is kept: what the key was is not known here (W1, ADR 0007).
+          const value = cleanValue(n, env, settings, found, 'arg', masked ? { context: keep?.context } : keep);
           if (value.treatment === 'kept') kinds.push(...found);
           return value;
         }

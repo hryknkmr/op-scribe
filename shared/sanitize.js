@@ -516,21 +516,23 @@
    * same key rule (ADR 0003, rows W1 and W5). Under a key that names a
    * credential or personal data, the whole subtree becomes one redacted
    * value: nothing below it is looked at, so depth cannot hide a value.
-   *   isLeaf(node) - true for what leaf() handles
-   *   leaf(node)   - the value to keep for a leaf
+   *   isLeaf(node)        - true for what leaf() handles
+   *   leaf(node, masked)  - the value to keep for a leaf; masked when a key above it is of the masked form
+   * Under a masked key the worker cannot tell what the key was (a credential key too, W1), so nothing the
+   * tester chose is kept below one, in the page and in the worker alike (ADR 0007).
    */
   const DROP = Symbol('dropped');
 
-  function walkArgs(node, handlers, depth = 0, budget = { leaves: LIMITS.argLeaves }) {
+  function walkArgs(node, handlers, depth = 0, budget = { leaves: LIMITS.argLeaves }, underMasked = false) {
     const { isLeaf, leaf, keywords } = handlers;
     // At most argLeaves values in one call's arguments; the rest are dropped (W5).
     const spend = () => (budget.leaves -= 1) >= 0;
-    if (isLeaf(node)) return spend() ? leaf(node) : DROP;
+    if (isLeaf(node)) return spend() ? leaf(node, underMasked) : DROP;
     if (depth >= LIMITS.argDepth) return spend() ? typed.redacted('arg', 'nested') : DROP;
     // An object or array below the root is a value too, empty or not: counted, so nesting
     // cannot hold thousands of keys past the argLeaves the totals are built on (W5; review R38).
     if (depth > 0 && !spend()) return DROP;
-    const walk = (child) => walkArgs(child, handlers, depth + 1, budget);
+    const walk = (child, under = underMasked) => walkArgs(child, handlers, depth + 1, budget, under);
     if (Array.isArray(node)) return node.slice(0, LIMITS.argItems).map(walk).filter((v) => v !== DROP);
     const out = {};
     let masked = 0;
@@ -548,7 +550,7 @@
       const cls = classifyField({ name: k, protocol: true });
       // A key of the masked form from the page is masked too, so every masked-N is ours (#28).
       const masks = name.kinds.length || /^masked-\d/i.test(renderRuns(name.runs));
-      const value = cls.kind === 'secret' || cls.kind === 'pii' ? (spend() ? typed.redacted('arg', cls.label) : DROP) : walk(v);
+      const value = cls.kind === 'secret' || cls.kind === 'pii' ? (spend() ? typed.redacted('arg', cls.label) : DROP) : walk(v, underMasked || Boolean(masks));
       if (value === DROP) continue;
       // defineProperty, not assignment: a key named "__proto__" stays an ordinary key.
       Object.defineProperty(out, unique(masks ? `masked-${masked += 1}` : renderRuns(name.runs)), {
@@ -570,11 +572,13 @@
     const commercial = opts.env === 'commercial';
     // ADR 0007: with input chosen, a string is kept with only keywords masked and a finite number is kept
     // whatever its size. A key that names a credential or personal data is redacted whole all the same (W1).
-    const reveal = revealFor(opts);
+    const chosen = revealFor(opts);
+    const none = revealFor({});
     return walkArgs(value, {
       keywords: opts.keywords,
       isLeaf: (node) => node === null || typeof node !== 'object',
-      leaf: (node) => {
+      leaf: (node, masked) => {
+        const reveal = masked ? none : chosen;
         // null and booleans as they are; undefined, a BigInt or anything else that is not
         // text or a number is redacted below, never turned into null (W4; review R24).
         if (node === null || typeof node === 'boolean') return node;

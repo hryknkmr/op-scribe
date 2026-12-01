@@ -143,3 +143,16 @@ test('a recording that keeps anything gives the page no reproduction and no site
   plain.steps.push(step);
   assert.equal(R.webmcpReply(plain, settings, step.site, 'reproduction').ok, true);
 });
+
+test('nothing chosen is kept under an argument key of the masked form, in the page and in the worker (W1)', () => {
+  const chosen = { input: true, url: true };
+  // From a sender that wrote the masked form itself: the worker cannot tell what the key was.
+  const forged = { 'masked-1': S.typed.kept('arg', ['user@example.com https://beta.example.com/a']), deep: { 'masked-2': { x: S.typed.keptNumber(12345678901) } } };
+  const step = R.cleanStep({ type: 'tool', tool: 'x', args: forged, pageUrl: BETA }, recWith(chosen), settings, fromTab(BETA));
+  assert.match(show(step.args['masked-1'].text), /^\[\[email\]\] \[\[/);
+  assert.equal(step.args.deep['masked-1'].x.treatment, 'redacted');
+  // In the page: a key a keyword masks keeps nothing chosen below it either.
+  const args = S.maskArgs({ AcmeNote: 'user@example.com', other: 'user@example.com' }, { env: 'standard', keywords: settings.keywords, reveal: chosen });
+  assert.equal(show(args['masked-1'].text), '[[email]]');
+  assert.equal(show(args.other.text), 'user@example.com');
+});
