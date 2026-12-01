@@ -139,6 +139,34 @@
       && TYPED_SCHEMA[treatment][field].includes(kind)));
 
   /**
+   * A checked reveal context for the renderers (ADR 0007). A renderer takes one as an argument and
+   * asks stepContext for each step; anything that is not one made here counts as none, so a plain
+   * object (a recording's policy, say) never lets a secret or personal value be shown.
+   * Only two makers exist, each claimed once as its module loads: 'payload' (checkedContextOf in
+   * payload.js, from a payload that passed checkPayload) and 'policy' (policyOf in record.js, the
+   * worker's own policy). There is no other way to make one, and a second claim throws: should anything
+   * claim a maker before its module loads, that module fails to load, and nothing renders (fail closed).
+   * This keeps data (a recording, a payload, a message) from ever being a context; it is no defence
+   * against code running in the extension itself, which could change any of these functions anyway.
+   * The worker's cleanStep reads its own recording's policy (chrome.storage.session, trusted contexts
+   * only) as typedAllowed's context directly: that is the worker, the second maker, not a renderer.
+   */
+  const CHECKED = new WeakSet();
+  const MAKERS = new Set(['payload', 'policy']);
+  function makeContext(reveal) {
+    const context = Object.freeze({ reveal: Object.freeze(Object.fromEntries(REVEAL_CATEGORIES.map((k) => [k, reveal?.[k] === true]))) });
+    CHECKED.add(context);
+    return context;
+  }
+  function claimContextMaker(name) {
+    if (!MAKERS.delete(name)) throw new Error(`context maker ${name} claimed twice or unknown`);
+    return makeContext;
+  }
+  /** The context typedAllowed reads for a step of this environment, or undefined without a checked context. */
+  const stepContext = (context, env) => (CHECKED.has(context) && (env === 'standard' || env === 'commercial')
+    ? { env, reveal: context.reveal } : undefined);
+
+  /**
    * Characters that hide or reorder text for the reader: every bidi control and
    * every default-ignorable code point (zero-width, tags, fillers), by Unicode
    * property rather than a hand-made list (E7; review R28 found U+061C and
@@ -275,7 +303,7 @@
     && (usage.steps >= LIMITS.steps * NEAR_LIMIT || usage.bytes >= LIMITS.storeBytes * NEAR_LIMIT);
 
   const api = {
-    LIMITS, TOTALS, cut, ellipsize, oneLine, ALIAS_HOST, HIDDEN_CHARS, STEP_RULES, REDACTION_KINDS, TYPED_SCHEMA, typedAllowed, primaryRole,
+    LIMITS, TOTALS, cut, ellipsize, oneLine, ALIAS_HOST, HIDDEN_CHARS, STEP_RULES, REDACTION_KINDS, TYPED_SCHEMA, typedAllowed, claimContextMaker, stepContext, primaryRole,
     RUN_KINDS, URL_MARKERS, SCHEME, renderRuns, isVocab, nearLimit, REVEAL_CATEGORIES
   };
   root.OpScribeLimits = api;

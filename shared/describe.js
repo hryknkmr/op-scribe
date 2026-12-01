@@ -13,7 +13,7 @@
 (function (root) {
   'use strict';
 
-  const { LIMITS, typedAllowed, HIDDEN_CHARS, renderRuns, oneLine, ellipsize } = root.OpScribeLimits || require('./limits.js');
+  const { LIMITS, typedAllowed, stepContext, HIDDEN_CHARS, renderRuns, oneLine, ellipsize } = root.OpScribeLimits || require('./limits.js');
   // A field of a step (runs, or a plain string such as a selector) as text with [[…]] placeholders (#28).
   const txt = (value) => (value === undefined || value === null ? '' : renderRuns(value));
   const NO_URL = '[[url:none]]';
@@ -40,11 +40,14 @@
    * A typed value (ADR 0003) as text. The only place placeholders are made.
    *   { treatment: 'length', kind: 'text', length: 12 } → [[text:12]]
    *   { treatment: 'redacted', kind: 'email' }           → [[email]]
+   * context, env: a checked context (limits.js) and the environment of the value's step (ADR 0007);
+   * without a checked context, a secret or personal value kept is never shown as itself.
    */
-  function display(value) {
+  function display(value, context, env) {
     if (!value || typeof value !== 'object') return '';
+    const at = stepContext(context, env);
     // A typed value that may not exist (TYPED_SCHEMA) is never rendered as what it claims.
-    if (!typedAllowed(value.treatment, value.field, value.kind)) return '[[v]]';
+    if (!typedAllowed(value.treatment, value.field, value.kind, at)) return '[[v]]';
     switch (value.treatment) {
       case 'kept': return typeof value.number === 'number' ? String(value.number) : txt(value.text);
       case 'length': return value.kind === 'text' ? `[[text:${value.length}]]` : `[[${value.kind}]]`;
@@ -56,12 +59,16 @@
   const isTyped = (node) => Boolean(node && typeof node === 'object' && typeof node.treatment === 'string');
 
   /** WebMCP arguments with each typed leaf rendered: kept numbers stay numbers. */
-  function displayArgs(node) {
+  function displayArgs(node, context, env) {
     if (node === null || typeof node !== 'object') return node;
     // Each string is one line before JSON.stringify, which would write a line break as "\n" (E7).
-    if (isTyped(node)) return node.treatment === 'kept' && typeof node.number === 'number' ? node.number : line(display(node));
-    if (Array.isArray(node)) return node.map(displayArgs);
-    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, displayArgs(v)]));
+    // A kept number stays a number only when it may exist (typedAllowed), as display() checks any other value.
+    if (isTyped(node)) {
+      return node.treatment === 'kept' && typeof node.number === 'number'
+        && typedAllowed(node.treatment, node.field, node.kind, stepContext(context, env)) ? node.number : line(display(node, context, env));
+    }
+    if (Array.isArray(node)) return node.map((v) => displayArgs(v, context, env));
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, displayArgs(v, context, env)]));
   }
 
   /** Every typed value in a step: the input value and each WebMCP argument. */
@@ -179,33 +186,36 @@
   /** The tab the steps start in: the first step that has one. */
   const firstTab = (steps) => steps.find((s) => s.tab !== undefined)?.tab;
 
-  /** One step as one Japanese sentence. Placeholders stay raw; call humanize() to display. */
-  function describeStep(step) {
-    return line(sentenceOf(step));
+  /**
+   * One step as one Japanese sentence. Placeholders stay raw; call humanize() to display.
+   * context: a checked context (checkedContext in limits.js), or none (ADR 0007).
+   */
+  function describeStep(step, context) {
+    return line(sentenceOf(step, context));
   }
 
-  function sentenceOf(step) {
+  function sentenceOf(step, context) {
     switch (step.type) {
       case 'navigate':
         return `${txt(step.url)} を開く`;
       case 'click':
         return `${targetText(step.target)}をクリックする`;
       case 'input':
-        return display(step.value) === '' || (step.value?.treatment === 'length' && step.value.length === 0)
+        return display(step.value, context, step.env) === '' || (step.value?.treatment === 'length' && step.value.length === 0)
           ? `${targetText(step.target)}を空にする`
-          : `${targetText(step.target)}に ${quote(display(step.value))} を入力する`;
+          : `${targetText(step.target)}に ${quote(display(step.value, context, step.env))} を入力する`;
       case 'select':
-        return `${targetText(step.target)}で ${quote(display(step.value))} を選択する`;
+        return `${targetText(step.target)}で ${quote(display(step.value, context, step.env))} を選択する`;
       case 'check':
         return step.checked
           ? `${targetText(step.target)}をオンにする`
           : `${targetText(step.target)}をオフにする`;
       case 'upload':
-        return `${targetText(step.target)}に ${display(step.value)} をアップロードする`;
+        return `${targetText(step.target)}に ${display(step.value, context, step.env)} をアップロードする`;
       case 'key':
         return step.target ? `${targetText(step.target)}で ${step.key} キーを押す` : `${step.key} キーを押す`;
       case 'tool': {
-        const json = step.args && typeof step.args === 'object' ? JSON.stringify(displayArgs(step.args)) : '';
+        const json = step.args && typeof step.args === 'object' ? JSON.stringify(displayArgs(step.args, context, step.env)) : '';
         // The sentence shows the arguments up to argsInSentence; the Gherkin table keeps them all.
         const args = ellipsize(json, LIMITS.argsInSentence);
         return `WebMCP ツール「${txt(step.tool)}」を実行する${args && args !== '{}' ? `（引数: ${args}）` : ''}${step.ok === false ? '（失敗）' : ''}`;
@@ -229,7 +239,7 @@
    * Builds { title, preconditions, steps: [{ action, expected? }], notes } from a recording.
    * A navigation right after a click, a key or a tool is folded into that step's expected result.
    */
-  function buildReproduction(rec) {
+  function buildReproduction(rec, context) {
     const steps = rec?.steps || [];
     const out = [];
     const notes = [];
@@ -279,7 +289,7 @@
         continue;
       }
       if (step.type === 'navigate' && previous?.type === 'navigate' && sameTab(previous, step) && txt(previous.url) === txt(step.url)) continue;
-      out.push({ action: shown(describeStep(step)) });
+      out.push({ action: shown(describeStep(step, context)) });
       previous = step;
     }
 
@@ -348,7 +358,7 @@
    * Emitted as a Gherkin data table under the step, so the file stays valid
    * Gherkin while carrying what plain step text cannot.
    */
-  function attributesOf(step) {
+  function attributesOf(step, context) {
     const rows = [];
     const add = (key, value) => {
       if (value !== undefined && value !== null && value !== '') rows.push([key, typeof value === 'string' ? value : JSON.stringify(value)]);
@@ -362,13 +372,13 @@
       add('selector', step.target.selector);
       add('href', txt(step.target.href));
     }
-    if (step.value !== undefined) add('value', display(step.value));
+    if (step.value !== undefined) add('value', display(step.value, context, step.env));
     add('checked', step.checked);
     add('key', step.key);
     add('tool', txt(step.tool));
     add('level', step.level);
     add('notice', txt(step.notice));
-    if (step.args !== undefined) add('args', displayArgs(step.args));
+    if (step.args !== undefined) add('args', displayArgs(step.args, context, step.env));
     // Every step says where it came from: the person (user), the page (agent) or either (unknown) (W7).
     add('source', step.source);
     return rows;
@@ -386,7 +396,7 @@
    *   When   - each operation, with its attribute table
    *   Then   - navigation it caused, and notes / expected results
    */
-  function toGherkin(rec, { envSteps } = {}) {
+  function toGherkin(rec, { envSteps, context } = {}) {
     const steps = rec?.steps || [];
     const coverage = coverageOf(withPanelNoteEnv(steps, envSteps || steps));
     const out = [
@@ -435,7 +445,7 @@
         previous = null;
       }
       if (step.type === 'notice') {
-        push('Then', humanize(describeStep(step)), attributesOf(step));
+        push('Then', humanize(describeStep(step, context)), attributesOf(step, context));
         continue;
       }
       if (step.type === 'note') {
@@ -446,7 +456,7 @@
         if (caused) push('Then', `"${humanize(txt(step.url))}" に遷移する`, [['url', txt(step.url)], ...source]);
         else push('When', `"${humanize(txt(step.url))}" を開く`, [['action', 'navigate'], ['url', txt(step.url)], ...source]);
       } else {
-        push('When', humanize(describeStep(step)), attributesOf(step));
+        push('When', humanize(describeStep(step, context)), attributesOf(step, context));
       }
       previous = step;
     }
@@ -494,14 +504,14 @@
    * call or navigation before it (else the start), up to it, in order (ADR 0005). Only those of
    * its tab (#40): another tab's notice or navigation neither shows nor cuts them off.
    */
-  function noticesBefore(steps, index) {
+  function noticesBefore(steps, index, context) {
     const tab = tabAt(steps, index);
     let from = 0;
     for (let i = index - 1; i >= 0; i -= 1) {
       if (!inTab(steps[i], tab)) continue;
       if (isOperation(steps[i]) || steps[i].type === 'tool' || steps[i].type === 'navigate') { from = i + 1; break; }
     }
-    return steps.slice(from, index).filter((s) => s.type === 'notice' && inTab(s, tab)).map((s) => shown(describeStep(s)));
+    return steps.slice(from, index).filter((s) => s.type === 'notice' && inTab(s, tab)).map((s) => shown(describeStep(s, context)));
   }
 
   /** The environment and the version under test, one line each. */
@@ -519,9 +529,9 @@
    * without the expectations, the exploration notes, the page's notes or the notices: those are
    * no steps to take (ADR 0005). A navigation right after an operation stays folded into it.
    */
-  function reproductionBefore(recording, index) {
+  function reproductionBefore(recording, index, context) {
     const before = recording.steps.slice(0, index).filter((s) => s.type !== 'note' && s.type !== 'notice');
-    const repro = buildReproduction({ ...recording, steps: before });
+    const repro = buildReproduction({ ...recording, steps: before }, context);
     const lines = [];
     if (recording.trimmed || recording.steps[0]?.type !== 'navigate') lines.push(`（${TRIMMED}）`);
     lines.push(...repro.preconditions.map((p) => `- 前提: ${p}`));
@@ -530,7 +540,7 @@
       lines.push(`${i + 1}. ${step.action}`);
       if (step.expected) lines.push(`   - その後: ${step.expected}`);
     });
-    const cues = replayCues(before);
+    const cues = replayCues(before, context);
     if (cues.length) lines.push('', '再現の前に確かめること:', ...cues.map((c) => `- ${c}`));
     return lines;
   }
@@ -558,18 +568,21 @@
     const named = parts.some((p) => typeof p === 'string' && p.replace(HIDDEN, '').trim());
     return named || Boolean(ROLE_NOUN[target.role]) || (Boolean(target.selector) && !txt(target.name));
   }
-  function replayCues(steps) {
+  function replayCues(steps, context) {
     // By sentence, in the order first recorded; its notes in a fixed order, each once.
     const bySentence = new Map();
     for (const step of steps) {
       if (step.source !== 'user') continue;
-      const sentence = shown(describeStep(step));
+      const sentence = shown(describeStep(step, context));
       const acts = TARGETED.has(step.type) || (step.type === 'key' && step.target);
       const notes = bySentence.get(sentence) || new Set();
       if (acts && !hasCue(step.target)) notes.add(NO_CUE);
       // A field emptied (length 0) needs no value: its sentence says to empty it.
       const emptied = step.value?.treatment === 'length' && step.value.length === 0;
-      if (MASKED_VALUES.has(step.type) && step.value && step.value.treatment !== 'kept' && !emptied) notes.add(MASKED);
+      // A kept value shows as itself only when it may exist (typedAllowed): any other shows masked.
+      const shownKept = step.value?.treatment === 'kept'
+        && typedAllowed(step.value.treatment, step.value.field, step.value.kind, stepContext(context, step.env));
+      if (MASKED_VALUES.has(step.type) && step.value && !shownKept && !emptied) notes.add(MASKED);
       if (notes.size) bySentence.set(sentence, notes);
     }
     return [...bySentence].map(([sentence, notes]) => `${sentence}（${[NO_CUE, MASKED].filter((n) => notes.has(n)).join('。')}）`);
@@ -579,18 +592,18 @@
    * Format A (ADR 0005): one bug ticket for each expectation judged NG, built from a checked
    * payload's recording. Returns [{ ref, text }] in the order of the recording.
    */
-  function bugTickets(recording) {
+  function bugTickets(recording, context) {
     const steps = recording?.steps || [];
     const out = [];
     steps.forEach((step, index) => {
       if (!isExpectation(step) || step.verdict !== 'ng') return;
       const expected = shown(txt(step.note));
-      const notices = noticesBefore(steps, index);
+      const notices = noticesBefore(steps, index, context);
       const lines = [
         `# [${step.ref}] 『${expected}』が期待どおりにならない（${screenBefore(steps, index)}）`,
         '',
         '## 再現手順',
-        ...reproductionBefore(recording, index),
+        ...reproductionBefore(recording, index, context),
         '',
         '## 期待結果',
         expected,
@@ -650,8 +663,8 @@
   }
 
   /** One step of the appendix: the template's sentence, with what kind of note it is. */
-  function appendixLine(step, i) {
-    if (step.type !== 'note') return `${i + 1}. ${shown(describeStep(step))}`;
+  function appendixLine(step, i, context) {
+    if (step.type !== 'note') return `${i + 1}. ${shown(describeStep(step, context))}`;
     const note = shown(txt(step.note));
     if (step.source === 'agent') return `${i + 1}. ${note}（ページからの申告）`;
     if (step.kind) return `${i + 1}. ${note}（${NOTE_KIND_LABELS[step.kind]}）`;
@@ -662,7 +675,7 @@
    * Format B (ADR 0005): the session record of one recording, built from a checked payload's
    * recording once it has ended. null while it has no end, or an end before its start.
    */
-  function sessionRecord(recording) {
+  function sessionRecord(recording, context) {
     if (!recording?.endedAt || !(Date.parse(recording.endedAt) >= Date.parse(recording.startedAt))) return null;
     const steps = recording.steps || [];
     const minutes = Math.floor((Date.parse(recording.endedAt) - Date.parse(recording.startedAt)) / 60000);
@@ -685,7 +698,7 @@
       lines.push(`- [${step.ref}] ${shown(txt(step.note))}（画面: ${screenBefore(steps, index)}）: ${verdictOf(step)}`);
       if (step.verdict === 'ng') {
         lines.push(`  - 実際の結果: ${shown(txt(step.actual))}`);
-        lines.push(...noticesBefore(steps, index).map((n) => `  - 画面に出た通知: ${n}`));
+        lines.push(...noticesBefore(steps, index, context).map((n) => `  - 画面に出た通知: ${n}`));
         lines.push(`  - バグチケット [${step.ref}]`);
       }
     }
@@ -705,7 +718,7 @@
         lines.push(`- ${switchText(step.tab)}`);
         tab = step.tab;
       }
-      lines.push(appendixLine(step, i));
+      lines.push(appendixLine(step, i, context));
     });
     return `${lines.map((l) => humanize(line(l))).join('\n')}\n`;
   }

@@ -13,7 +13,7 @@
   'use strict';
 
   const S = root.OpScribeSanitize || require('./sanitize.js');
-  const { LIMITS, STEP_RULES, REDACTION_KINDS, REVEAL_CATEGORIES, typedAllowed, renderRuns, ellipsize, ALIAS_HOST } = root.OpScribeLimits || require('./limits.js');
+  const { LIMITS, STEP_RULES, REDACTION_KINDS, REVEAL_CATEGORIES, typedAllowed, claimContextMaker, renderRuns, ellipsize, ALIAS_HOST } = root.OpScribeLimits || require('./limits.js');
   const { scrubText, scrubRuns, runKinds, cleanLine, oneLine, scrubUrl, hostAllowed, parsedHost, typed, classifyField, fieldTreatment, walkArgs, revealFor, keepFor } = S;
 
   const NOTE_KINDS = new Set(['bug', 'question', 'idea', 'next']);
@@ -37,7 +37,7 @@
   function policyOf(settings, chosen = {}) {
     const list = (names) => [...new Set((names || []).map(String))].filter((h) => [...h].length <= LIMITS.host);
     const commercial = list(settings.commercialHosts);
-    return {
+    const policy = {
       commercialHosts: commercial.slice(0, LIMITS.hosts),
       // More production hosts than a recording holds (settings saved by an older version):
       // every step is commercial, the strict side, rather than some production host left out (review R42).
@@ -46,7 +46,17 @@
       hostAllowlist: list(settings.hostAllowlist).slice(0, LIMITS.hosts),
       reveal: revealOf(chosen)
     };
+    CONTEXTS.set(policy, makeContext(policy.reveal));
+    return policy;
   }
+
+  /**
+   * The checked context for the renderers (limits.js) of a policy that policyOf made here, or undefined
+   * for any other object: a policy read back from storage or a message, or written by hand (ADR 0007).
+   */
+  const makeContext = claimContextMaker('policy');
+  const CONTEXTS = new WeakMap();
+  const contextOf = (policy) => (policy && typeof policy === 'object' ? CONTEXTS.get(policy) : undefined);
 
   /** Four booleans, true only for a category given as true (ADR 0007). */
   const revealOf = (chosen) => Object.fromEntries(REVEAL_CATEGORIES.map((k) => [k, chosen?.[k] === true]));
@@ -587,7 +597,7 @@
   const endAt = (rec, now = Date.now()) => Math.max(now, rec.startedAt);
 
   const api = {
-    policyOf, revealsAny, envOf, oneLine, cleanStep, appendStep, addStep, fitRecord, guardReply, webmcpReply,
+    policyOf, contextOf, revealsAny, envOf, oneLine, cleanStep, appendStep, addStep, fitRecord, guardReply, webmcpReply,
     isExpectation, setVerdict, setRecordingText, endAt, redactionsOf, usageOf, USAGE_RESERVE_BYTES
   };
   root.OpScribeRecord = api;

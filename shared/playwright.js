@@ -26,7 +26,7 @@
 (function (root) {
   'use strict';
 
-  const { ALIAS_HOST, HIDDEN_CHARS, oneLine, typedAllowed } = root.OpScribeLimits || require('./limits.js');
+  const { ALIAS_HOST, HIDDEN_CHARS, oneLine, typedAllowed, stepContext } = root.OpScribeLimits || require('./limits.js');
   const D = root.OpScribeDescribe || require('./describe.js');
 
   const txt = D.rendered;
@@ -174,11 +174,13 @@
   };
 
   /** The value a masked or kept input, select or upload step fills in, as code. */
-  function valueCode(step, n, used) {
+  function valueCode(step, n, used, context) {
     const v = step.value || {};
+    const at = stepContext(context, step.env);
     // Only a typed value that may exist is written out (TYPED_SCHEMA), as describe.js renders only those: a kept
-    // secret is never typed in, even from a recording that did not go through checkPayload (review of #80).
-    const allowed = typedAllowed(v.treatment, v.field, v.kind);
+    // secret is never typed in, even from a recording that did not go through checkPayload (review of #80),
+    // unless a checked context lets it be kept (ADR 0007).
+    const allowed = typedAllowed(v.treatment, v.field, v.kind, at);
     if (allowed && v.treatment === 'kept') {
       if (typeof v.number === 'number') return pageLit(String(v.number));
       const text = plain(v.text);
@@ -187,13 +189,13 @@
     }
     if (allowed && v.treatment === 'length' && v.length === 0) return lit('');
     used.add('value');
-    let what = D.humanize(D.display(v)) || '伏せた値';
+    let what = D.humanize(D.display(v, context, step.env)) || '伏せた値';
     if (allowed && v.treatment === 'kept') what = plain(v.text) === null ? '記録では一部を伏せた値' : '記録では途中で切れている値';
     return `value(${lit(`OPSCRIBE_VALUE_${n}`)}, ${lit(what)})`;
   }
 
   /** The statements of one person's operation, or a stop when its element cannot be found. */
-  function operation(step, n, used) {
+  function operation(step, n, used, context) {
     const acts = TARGETED.has(step.type) || (step.type === 'key' && step.target);
     let el = '';
     if (acts) {
@@ -204,8 +206,8 @@
     }
     switch (step.type) {
       case 'click': return [`await ${el}.click();`];
-      case 'input': return [`await ${el}.fill(${valueCode(step, n, used)});`];
-      case 'select': return [`await ${el}.selectOption({ label: ${valueCode(step, n, used)} });`];
+      case 'input': return [`await ${el}.fill(${valueCode(step, n, used, context)});`];
+      case 'select': return [`await ${el}.selectOption({ label: ${valueCode(step, n, used, context)} });`];
       case 'check': return [`await ${el}.setChecked(${step.checked ? 'true' : 'false'});`];
       case 'upload':
         used.add('files');
@@ -226,21 +228,22 @@
 
   /**
    * recording: a checked payload's recording. Returns { text, pageTexts }: the file, and each literal in it
-   * that holds the recording's text, as that text, for the exit to scan.
+   * that holds the recording's text, as that text, for the exit to scan. context: a checked context
+   * (checkedContext in limits.js), or none (ADR 0007).
    */
-  function buildPlaywright(recording) {
+  function buildPlaywright(recording, context) {
     pageTexts = [];
     try {
-      return { text: fileOf(recording), pageTexts };
+      return { text: fileOf(recording, context), pageTexts };
     } finally {
       pageTexts = null;
     }
   }
 
   /** The draft alone. */
-  const toPlaywright = (recording) => buildPlaywright(recording).text;
+  const toPlaywright = (recording, context) => buildPlaywright(recording, context).text;
 
-  function fileOf(recording) {
+  function fileOf(recording, context) {
     const steps = recording?.steps || [];
     const used = new Set();
     const body = [];
@@ -275,7 +278,7 @@
       // A step in another tab than the one replayed now, which the draft does not replay: a comment only, and
       // not the step before the next one there (a click's navigation stays the click's; review of #80).
       if (step.tab !== undefined && step.tab !== tab && !isReplayed(step)) {
-        say(`${n}. （タブ ${step.tab}）${shown(D.describeStep(step))}（再生しない）`);
+        say(`${n}. （タブ ${step.tab}）${shown(D.describeStep(step, context))}（再生しない）`);
         return;
       }
       if (step.tab !== undefined && step.tab !== tab) {
@@ -287,7 +290,7 @@
       // Only an operation the test replays can be what moved the page: a tool call is not replayed (review of #80).
       const caused = step.type === 'navigate' && D.followsOperation(previous, step)
         && previous.source === 'user' && OPERATIONS.has(previous.type);
-      say(caused ? `${n}. ${shown(txt(step.url))} に遷移したことを確かめる` : `${n}. ${shown(D.describeStep(step))}`);
+      say(caused ? `${n}. ${shown(txt(step.url))} に遷移したことを確かめる` : `${n}. ${shown(D.describeStep(step, context))}`);
       if (step.type === 'notice') {
         say('（ページが出した表示。結果として確かめはしない）');
         return;
@@ -321,7 +324,7 @@
           used.add('at');
           body.push(`await at(page, ${gotoCode(url, used)}, ${n});`);
         } else say('⚠ この画面の URL は一部を伏せてあるので、いる画面を確かめられない（違う画面で操作することがある）');
-        body.push(...operation(step, n, used));
+        body.push(...operation(step, n, used, context));
       } else {
         say(`人の操作として記録されていないので書き出さない（source: ${step.source}）`);
       }
