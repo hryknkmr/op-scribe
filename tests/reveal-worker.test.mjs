@@ -156,3 +156,21 @@ test('nothing chosen is kept under an argument key of the masked form, in the pa
   assert.equal(show(args['masked-1'].text), '[[email]]');
   assert.equal(show(args.other.text), 'user@example.com');
 });
+
+test('privacy.redactions counts the masked parts the recording holds now: none for what was kept, a keyword in it as keyword (M1)', () => {
+  const chosen = { secret: true, url: true };
+  const rec = recWith(chosen);
+  rec.steps.push(R.cleanStep(fieldStep('pw user@example.com Acme', META.secret, chosen, BETA, 'standard'), rec, settings, fromTab(BETA)));
+  // The URL kept with url chosen holds no masked part.
+  assert.deepEqual(R.redactionsOf(rec), { keyword: 1 });
+  // Without the choice the same field is one secret, and the page's URL has its query value masked.
+  const none = recWith({});
+  none.steps.push(R.cleanStep(fieldStep('pw', META.secret, {}, BETA, 'standard'), none, settings, fromTab(BETA)));
+  assert.deepEqual(R.redactionsOf(none), { secret: 1, query: 1 });
+  // Every masked part of a URL: a query value is a query, a part masked for what it held a url.
+  const urls = { startUrl: ['https://site-1.invalid/', { redacted: 'id' }, '/', { redacted: 'user' }, '/', { redacted: 'masked' }, '?a=', { redacted: 'v' }], steps: [{ url: [{ redacted: 'url', as: 'long' }] }] };
+  assert.deepEqual(R.redactionsOf(urls), { id: 1, user: 1, url: 2, query: 1 });
+  // A step that went is no longer counted.
+  none.steps.length = 0;
+  assert.deepEqual(R.redactionsOf(none), {});
+});

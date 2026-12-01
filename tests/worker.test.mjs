@@ -961,3 +961,16 @@ test('a recorder is told what the recording keeps, nothing on a commercial tab, 
   assert.equal(prod.config.commercial, true);
   assert.deepEqual({ ...prod.config.reveal }, { url: false, input: false, secret: false, text: false });
 });
+
+test('every save counts what the recording holds: a deleted step\'s masked parts are no longer counted (M1, ADR 0007)', async () => {
+  const { send, control, session } = worker();
+  await startAt(send);
+  await control.hello;
+  const page = { tab: { id: 7, url: 'https://example.com/' }, url: 'https://example.com/', origin: 'https://example.com' };
+  await send({ from: 'op-scribe/content', type: 'STEP', detail: { type: 'click', pageUrl: 'https://example.com/', target: { role: 'button', tag: 'button', name: 'tester@example.com に送る' } } }, page);
+  const rec = session.opsRecording;
+  assert.equal(rec.redactions.email, 1);
+  const index = rec.steps.findIndex((s) => s.type === 'click');
+  assert.equal((await send(panel('DELETE_STEP', { index, basis: `${rec.id}@${rec.revision}` }))).ok, true);
+  assert.equal(session.opsRecording.redactions.email, undefined);
+});
