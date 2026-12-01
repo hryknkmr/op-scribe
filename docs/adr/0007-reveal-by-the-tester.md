@@ -41,30 +41,31 @@
 
 ### 伏せる処理（content script と worker）
 
-- worker は `HELLO` の返事で、そのタブのステップの `reveal` を content script に伝える（商用のタブには、4 つとも偽にして伝える）。
+- worker は `HELLO` の返事で、そのタブのステップの `reveal` と、記録の開始で決めた商用環境のホストの一覧を content script に伝える（商用のタブには、`reveal` を 4 つとも偽にして伝える）。content script は、URL がページの外へ出る前に、ステップの環境と URL 自身のホストの両方で決め、商用なら `reveal.url` を無視する。worker も同じ判断を別に行う。一覧は content script（isolated world）とブラウザ内だけで使い、送信データには入れない。
+- **URL の形の文字列は、どの対象の中にあっても `url` の決まりに従う。** 入力値・パスワード・文・WebMCP の引数の中の URL も、`url` を選んでいなければ K4 で伏せ、選んでいれば U1〜U3 と URL 自身のホストの商用の判定を当てる。商用ホストの URL は必ず伏せる。外側の対象を選んでも、この決まりは変わらない。
 - `maskFieldValue`・`maskArgs`・`scrubText`・`scrubUrl` は、`reveal` の対象だけ、パターンと分類による伏せ方（I2〜I4・I8、W1〜W3、U4〜U8、K3・K4）をしない。伏せた結果から戻すのではなく、元の文字列（NFKC・不可視文字の除去の後）に K1（`[[` を崩す）と K2（登録語）だけを当てる。登録語が公開した値の一部なら、その部分だけ `masked` の伏せ字になる。1 行にする処理と長さの上限は今と同じ。
   - `secret`・`input` を選んだ欄の値は、`kept`（`field` は今と同じ `secret`・`pii` など）として、runs で残す。
   - `input` を選んだ WebMCP の引数は、W1 の木を除き、文字列を K3・K4 で伏せず（200 字の上限は今と同じ）、有限の数を大きさによらず `kept` にする。
   - `url` を選んだ URL は、実ホストのまま（別名にしない）、パス・クエリ・フラグメントを伏せずに残す（上の 4 の商用の URL を除く）。
 - worker の作り直し（`cleanStep`）は、ステップの環境が standard で、記録の `reveal` がその対象を含むときだけ、`kept` の secret・個人情報の欄と、伏せていない URL・文を受け入れる。それ以外は今と同じく、より厳しい側へ作り直すか捨てる。content script の申告（`valueKinds`）は信用せず、worker が作り直した結果から決める。
-- **型の付いた値の決まり**: 今の `TYPED_SCHEMA`・`typedAllowed`（`shared/limits.js`）は secret・個人情報の欄の `kept` を許さず、worker・送信データの検査・`describe.js`・書式 A・B・Playwright の下書きが同じ関数に頼っている。`typedAllowed` に文脈（ステップの環境と、検査を通した `reveal`）を渡す形に変え、secret・個人情報の `kept` は「standard かつ対応する対象を選んだ記録」のときだけ許す。文脈の無い呼び出し、v3〜v5 の送信データ、`reveal` の無い記録では、今までどおり許さない（決まりを全体で緩めない）。描画する側（`shared/describe.js`・`shared/formats.js`・`shared/playwright.js`）は、記録だけでなく送信データ全体（または検査済みの文脈）を受け取る形に変え、すべて同じ段で変える。
-- **伏せた数**（`privacy.redactions`、M1）は、worker が書き込みのたびに（`usage` と同じく `mutate` の共通の書き込みで）、保存する記録全体から数え直す。数えるのは実際に残った伏せ字（ステップの runs・型の付いた値・URL の伏せた箇所、ツール一覧、記録全体の文、判定の実際の結果）だけ。公開したために伏せなかったもの・消したステップの分は数えず、公開した値の中の登録語は `keyword` として数える。
+- **型の付いた値の決まり**: 今の `TYPED_SCHEMA`・`typedAllowed`（`shared/limits.js`）は secret・個人情報の欄の `kept` を許さず、worker・送信データの検査・`describe.js`・書式 A・B・Playwright の下書きが同じ関数に頼っている。`typedAllowed` に文脈（ステップの環境と、検査を通した `reveal`）を渡す形に変え、secret・個人情報の `kept` は「standard かつ対応する対象を選んだ記録」のときだけ許す。文脈の無い呼び出し、v3〜v5 の送信データ、`reveal` の無い記録では、今までどおり許さない（決まりを全体で緩めない）。文脈（`{ 版, 環境, reveal }`）を作るのは、v6 の `privacy.reveal` を検査した `checkPayload` と、記録の `policy` を持つ worker だけで、ほかはそれを受け取って使う。値そのものや検査していない記録から許可を導かない。描画する側（`shared/describe.js`・`shared/formats.js`・`shared/playwright.js`）は、記録だけでなく送信データ全体（または検査済みの文脈）を受け取る形に変え、すべて同じ段で変える。
+- **伏せた数**（`privacy.redactions`、M1）は、1 つの関数（例 `redactionsOf(rec)`）で、worker が書き込みのたびに（`usage` と同じく `mutate` の共通の書き込みで、保存の直前に）、保存する記録全体から数え直して上書きする。今の、ステップを足す・断る・消すたびに数を増減する処理はやめる。数えるのは実際に残った伏せ字（ステップの runs・型の付いた値・URL の伏せた箇所、ツール一覧、記録全体の文、判定の実際の結果）だけ。公開したために伏せなかったもの・消したステップの分は数えず、公開した値の中の登録語は `keyword` として数える。
 
 ### 出口と受信サーバ
 
 - 形の検査（`checkPayload`、E2）は、送信データだけで決まることを見る: `privacy.reveal` とステップの環境。`privacy.reveal` が `secret` を含むときだけ standard の secret の欄の `kept` を許す、のように、行ごとに対象を見る。`commercial` のステップには、`privacy.reveal` があっても今の規則を当てる。v6 で `privacy.reveal` があるときは、`reproduction.generator` が `on-device-ai` でないことも確かめる。
-- **商用ホストの出口の検査（新しい段）**: 商用環境のホストの一覧はブラウザ内だけにあり送信データに無いので、`checkPayload` では URL 自身のホストを照らせない。拡張の出口は、`checkPayload` と `finalScan` に加えて、記録の `policy.commercialHosts` を使う検査を通す: 伏せていない URL（URL の欄・文の中の URL）のホストが商用環境のホストに当たれば止める。この一覧を使えないときは、`url` を選んだ記録を出さない（閉じる側）。受信サーバはこの一覧を持たないので、`privacy.reveal` のある送信データは、中身を見る前に拒否する。
+- **商用ホストの出口の検査（新しい段）**: 商用環境のホストの一覧はブラウザ内だけにあり送信データに無いので、`checkPayload` では URL 自身のホストを照らせない。拡張の出口は、`checkPayload` と `finalScan` に加えて、記録の `policy.commercialHosts` を使う検査を通す: 伏せていない URL（上の `url` の位置すべてと、どの文字列の中の URL の形の文字列も）のホストが商用環境のホストに当たれば止める。この一覧を使えないときは、`url` を選んだ記録を出さない（閉じる側）。受信サーバはこの一覧を持たないので、大きさの上限のある JSON の解析と版の確認の後、`privacy.reveal` のある送信データを、記録の中身を処理・検査・記録・保存する前に拒否する。
 - できる限りの検出（`finalScan`、E6）は、**位置ごとに**除外する。除外してよいのは、standard のステップで、選んだ対象の位置にある値だけ:
   - `input`: 入力欄の値（`value`、secret 以外の欄）、WebMCP の引数の葉（W1 の木は伏せたままなので、残る葉はどれも認証情報・個人情報のキーの下でない）
   - `secret`: secret の欄の値
-  - `url`: URL の欄（`url`・`pageUrl`・`target.href`・`startUrl`・遷移の URL）。その位置では K5（別名にした実ホストの名前）も止めない。ただし、そのホストが商用環境のホストなら止める（上の商用ホストの出口の検査）
+  - `url`: URL を持つすべての位置（`startUrl`、ステップの URL の欄すべて、`target.href`、`webmcpTools[].site`）と、公開した runs・型の付いた値の中の URL の形の文字列。その位置では K5（別名にした実ホストの名前）も止めない。ただし、商用ホストの出口の検査を先に当て、そのホストが商用環境のホストなら止める
   - `text`: 要素の名前・通知の文・メモ（T1・T2・T7）
   位置の分からない値、別の対象の位置（例: `input` だけを選んだ記録の通知の中のトークン、selector）は、今までどおり止める。登録語（K2）は、どの位置でも止める。この位置の判断は、記録の `policy`（検査を通した `reveal` と商用環境のホスト）から出口が作り、文脈が無いときは除外しない。
 - **Markdown**: テンプレートで作り、そのあと手で直していない Markdown は、出口で記録から作り直したものと一致するときだけ、Gherkin と同じく記録の位置で判断する（E3 と同じ）。手で直した Markdown は、文字列として今までどおりすべて検査する（伏せずに記録した値が手で書いた文にあれば止まる。部分一致で許すことはしない）。Gherkin・書式 A・B・Playwright の下書きは記録から作り直すので、記録の位置で判断する。
-- 正規形の検査（`checkCanonical`、E8）は、今までどおり出口を止めない生成側の診断で、公開した値に期待する正規形だけを直す。保存・コピーできるかは `checkPayload` と位置ごとの `finalScan` で決める。
+- 正規形の検査（`checkCanonical`、E8）は、今までどおり出口を止めない生成側の診断で、公開した値に期待する正規形を報告するだけで、値を変えない。出口の検査の後に送信データのバイト列を書き換えない（作り直したら、もう一度すべての検査を通す）。保存・コピーできるかは `checkPayload` と位置ごとの `finalScan` で決める。
 - **送信**: `privacy.reveal` のある送信データは送らない。パネルの送信の処理は、入口・送信データを作り直した後・`fetch` の直前の 3 か所で `privacy.reveal` を確かめ、あれば理由を出して止める。ボタンの状態は 1 つの判定から決め直し、処理の後で無条件に押せる状態へ戻さない。受信サーバ（`tools/receiver.mjs`）は、`privacy.reveal` のある送信データを拒否する。
 - **保存とコピー**（JSON・Markdown・Gherkin・書式 A・B・Playwright の下書き）は、上の検査を通せば出せる。出すときに「伏せずに記録した値を含みます」と出す。
-- **WebMCP でページへ返す手順（W8）**: そのサイトのステップを返す。`url` を選んだ記録でも、呼び出したサイトと別のホストの URL（リンク先・遷移先など）は、伏せた形（URL 全体の伏せ字）にして返す。入力値・文は、そのサイトのページで記録したものだけなので、記録したとおり返す。
+- **WebMCP でページへ返す手順（W8）**: そのサイトのステップを返す。`url` を選んだ記録でも、返す前に、ブラウザ内の記録したサイトの識別（今ステップを選ぶのに使っているもの）で、構造の中の URL と文字列の中の URL の形の文字列をすべてたどり、呼び出したサイトと同じ origin のものだけを残し、ほかは URL 全体の伏せ字にする。そのあと、出口と同じ検査を当てる。
 - **オンデバイス AI**: 何か 1 つでも選んだ記録では使わない（テンプレートで作る）。AI が公開した値を別の位置へ写しても、位置ごとの検査では見分けられないため。パネルは AI の処理と採用を止め、保存していた `on-device-ai` の下書きを戻さない（捨てる）。出口の `checkPayload` も、上のとおり `privacy.reveal` のある v6 の `on-device-ai` を止める。
 
 ### サイドパネル
@@ -88,9 +89,10 @@
 
 ## 実装の順
 
-1. 送信データ v6: `SCHEMA`・`SCHEMAS` に v6、`SHAPE` の `privacy.reveal` に `since: 6`（`shapeFor` で v3〜v5 はこの欄を拒否する）、`VOCAB` に対象の名前、`buildPayload` は v6 を作る、受信サーバの版の扱い。`privacy.coverage` は今までどおりステップの環境だけから作り、`reveal` に左右されない。ADR 0003 の行 R1 と、E2・E6・E8・M1 の行の変更。文脈付きの `typedAllowed`、`checkPayload`・位置ごとの `finalScan`・商用ホストの出口の検査・`checkCanonical`・受信サーバ。テスト（v3〜v5 が `privacy.reveal` を拒否し v6 が受け付けること、`reveal` の対象ごと・位置ごとに許す・許さない、別の対象の位置と selector では止めること、`commercial` のステップには効かないこと、standard のページの商用ホストへのリンク・遷移・文の中の URL・引数の URL が商用ホストの出口の検査で止まること、登録語は止めること、`on-device-ai` を止めること、受信サーバの拒否）。
-2. 伏せる処理（`maskFieldValue`・`maskArgs`・`scrubText`・`scrubUrl`）と worker（`START` の `reveal`、`HELLO` の返事、`cleanStep`、伏せた数、W8 の別ホストの URL）、`describe.js`・書式 A・B・Playwright の下書きの描画。テスト（対象ごと、商用のステップ、商用ホストの URL、登録語が公開した値の一部のとき、ファイル・hidden・`user:pass@` は残さないこと、W8 で別ホストの URL を返さないこと）。
-3. サイドパネル（開始の欄のチェック、記録中の表示、送信の 3 か所の確かめ、保存・コピーの知らせ、AI を使わないことと保存していた AI の下書きを戻さないこと、続きの記録）。E2E（選んだ対象だけ伏せずに残り、送信できないこと）。README・docs/PRIVACY.md・docs/FORMAT.md。
+途中の版で、`privacy.reveal` を作れるのに送信を止められない、という状態を作らない。
+
+1. 中の仕組み（外からはまだ選べない。`START` は `reveal` を受け取らず、送信データは v5 のまま）: 文脈付きの `typedAllowed`、伏せる処理（`maskFieldValue`・`maskArgs`・`scrubText`・`scrubUrl`。URL の形の文字列の決まり、商用ホストの判定、登録語）、worker（`cleanStep`、`HELLO` の返事、`redactionsOf`、W8 の別 origin の URL）、`describe.js`・`formats.js`・`playwright.js` の描画、位置ごとの `finalScan` と商用ホストの出口の検査。テスト（対象ごと、URL の形の文字列がどの対象の中にあっても `url` の決まりに従うこと、商用のステップと商用ホストの URL（リンク・遷移・文の中・引数・`webmcpTools[].site`）、登録語が公開した値の一部のとき、ファイル・hidden・`user:pass@`・W1 の木・selector は残さないこと、W8 で別 origin の URL を返さないこと、伏せた数の数え直し）。
+2. まとめて有効にする: 送信データ v6（`SCHEMA`・`SCHEMAS`、`SHAPE` の `privacy.reveal` に `since: 6`、`shapeFor` で v3〜v5 は拒否、`VOCAB`、`buildPayload`、`privacy.coverage` は `reveal` に左右されない）、`checkPayload`（対象ごと、`on-device-ai` を止める）、`checkCanonical`、受信サーバの拒否、`START` の `reveal`、サイドパネル（開始の欄のチェック、記録中の表示、送信の 3 か所の確かめ、保存・コピーの知らせ、AI を使わないことと保存していた AI の下書きを戻さないこと、続きの記録）、ADR 0003 の行 R1 と E2・E6・E8・M1 の変更。テスト（v3〜v5 と v6、受信サーバ）と E2E（選んだ対象だけ伏せずに残り、送信できないこと）。README・docs/PRIVACY.md・docs/FORMAT.md。
 
 ## 決めなかったこと
 
