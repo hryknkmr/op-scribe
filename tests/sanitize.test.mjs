@@ -566,6 +566,13 @@ test('a URL is kept as written when url is chosen: the real host, its path, quer
   assert.equal(urlOf('https://beta.example.test/beforeAcmeAfter?team=xAcmeY#tabAcme', ctx()).url, 'https://beta.example.test/before[[masked]]After?team=x[[masked]]Y#tab[[masked]]');
   // Encoded delimiters stay encoded around a keyword: no / ? = & is made from one.
   assert.equal(urlOf('https://beta.example.test/x%3FAcme%3Dy%2Fz?k%3D1=a%26Acme#/r/Acme%2F1', ctx()).url, 'https://beta.example.test/x%3F[[masked]]%3Dy%2Fz?k%3D1=a%26[[masked]]#/r/[[masked]]%2F1');
+  // A keyword across a delimiter is in no one part: the URL is masked as without url.
+  // (The masking without url leaves such a keyword too, part by part; the exits' final scan, over the
+  // whole URL, stops it: K2.)
+  const across = 'https://beta.example.test/Acme/Secret/12345';
+  assert.equal(urlOf(across, ctx({ keywords: ['Acme/Secret'] })).url, urlOf(across, ctx({ keywords: ['Acme/Secret'], reveal: {} })).url);
+  assert.ok(S.finalScan({ url: urlOf(across, ctx({ keywords: ['Acme/Secret'] })).url }, { keywords: ['Acme/Secret'] }).length);
+  assert.equal(urlOf('https://beta.example.test/a?token=Acme', ctx({ keywords: ['token=Acme'] })).url.includes('token=Acme'), false);
   // A keyword in the host: not kept, its alias as without url; the rest of the URL is kept.
   assert.equal(urlOf('https://acme.example.test/a/12345', ctx()).url, 'https://site-1.invalid/a/12345');
   assert.equal(urlOf('https://例え.test/a', ctx({ keywords: ['例え'] })).url, 'https://site-1.invalid/a');

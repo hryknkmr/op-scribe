@@ -645,7 +645,12 @@
     const commercial = ctx.env === 'commercial' || ctx.allCommercial === true || hostAllowed(host, ctx.commercialHosts);
     // ADR 0007: url chosen and the URL not commercial, by its step and by its own host: the real host,
     // and the path, query and fragment as written but for keywords (K2), which are masked part by part.
-    if (!commercial && ctx.reveal?.url === true && !ALIAS_HOST.test(host)) return revealedUrl(url, host, raw, ctx);
+    if (!commercial && ctx.reveal?.url === true && !ALIAS_HOST.test(host)) {
+      const kept = revealedUrl(url, host, raw, ctx);
+      // A keyword across a delimiter (/, &, =) is in no one piece: such a URL is masked as without url.
+      const rest = (kept.url || []).map((p) => (typeof p === 'string' ? p : '\u0000')).join('');
+      if (!scrubText(decodeDeep(rest).text, { keywords: ctx.keywords, keepPatterns: true, keepUrl: () => true }).kinds.length) return kept;
+    }
     let origin;
     // The origin of the normalized host, so "example.com." and "example.com" are one site (U4; review R24).
     const port = url.port ? `:${url.port}` : '';
