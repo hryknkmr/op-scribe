@@ -62,7 +62,11 @@
   function displayArgs(node, context, env) {
     if (node === null || typeof node !== 'object') return node;
     // Each string is one line before JSON.stringify, which would write a line break as "\n" (E7).
-    if (isTyped(node)) return node.treatment === 'kept' && typeof node.number === 'number' ? node.number : line(display(node, context, env));
+    // A kept number stays a number only when it may exist (typedAllowed), as display() checks any other value.
+    if (isTyped(node)) {
+      return node.treatment === 'kept' && typeof node.number === 'number'
+        && typedAllowed(node.treatment, node.field, node.kind, stepContext(context, env)) ? node.number : line(display(node, context, env));
+    }
     if (Array.isArray(node)) return node.map((v) => displayArgs(v, context, env));
     return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, displayArgs(v, context, env)]));
   }

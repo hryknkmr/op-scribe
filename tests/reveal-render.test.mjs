@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const L = require('../shared/limits.js');
@@ -151,4 +152,23 @@ test('display and displayArgs take a checked context and an environment, never a
   assert.equal(D.display(value, context, 'standard'), 's3cret-word');
   assert.equal(D.display(value, context, 'commercial'), '[[v]]');
   assert.equal(D.display(value, context), '[[v]]');
+});
+
+test('a maker claimed before its module loads makes that module fail to load (fail closed)', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const script = (name, file) => `const L = require('./shared/limits.js'); L.claimContextMaker('${name}');
+    try { require('./${file}'); console.log('loaded'); } catch (e) { console.log('failed: ' + e.message); }`;
+  for (const [name, file] of [['payload', 'shared/payload.js'], ['policy', 'shared/record.js']]) {
+    const out = execFileSync(process.execPath, ['-e', script(name, file)], { cwd: fileURLToPath(new globalThis.URL('..', import.meta.url)), encoding: 'utf8' });
+    assert.match(out, /^failed: context maker .* claimed twice or unknown/);
+  }
+});
+
+test('a kept number in the arguments is shown only when it may exist', () => {
+  const args = { count: { treatment: 'kept', field: 'arg', number: 3 }, pin: { treatment: 'kept', field: 'secret', number: 123456 } };
+  const step = { n: 1, t: 0, tab: 1, type: 'tool', env: 'standard', source: 'agent', tool: ['search'], args };
+  assert.match(D.toGherkin({ id: 'r', steps: [step] }), /\| args +\| \{"count":3,"pin":"\[\[v\]\]"\} \|/);
+  assert.doesNotMatch(D.describeStep(step), /123456/);
+  assert.doesNotMatch(D.describeStep(step, checked({ input: true })), /123456/);
+  assert.match(D.describeStep(step, checked({ secret: true })), /"pin":123456/);
 });

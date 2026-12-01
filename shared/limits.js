@@ -144,7 +144,12 @@
    * object (a recording's policy, say) never lets a secret or personal value be shown.
    * Only two makers exist, each claimed once as its module loads: 'payload' (checkedContextOf in
    * payload.js, from a payload that passed checkPayload) and 'policy' (policyOf in record.js, the
-   * worker's own policy). There is no other way to make one, and a second claim throws.
+   * worker's own policy). There is no other way to make one, and a second claim throws: should anything
+   * claim a maker before its module loads, that module fails to load, and nothing renders (fail closed).
+   * This keeps data (a recording, a payload, a message) from ever being a context; it is no defence
+   * against code running in the extension itself, which could change any of these functions anyway.
+   * The worker's cleanStep reads its own recording's policy (chrome.storage.session, trusted contexts
+   * only) as typedAllowed's context directly: that is the worker, the second maker, not a renderer.
    */
   const CHECKED = new WeakSet();
   const MAKERS = new Set(['payload', 'policy']);
