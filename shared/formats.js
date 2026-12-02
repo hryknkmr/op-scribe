@@ -31,6 +31,29 @@
   // A host name anywhere in a text: labels of letters, digits and hyphens joined by dots.
   const HOST_LIKE = /[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 
+  const DECODERS = [(t) => t.normalize('NFKC'), S.cssUnescape, S.percentDecode];
+  const DECODE_ROUNDS = 4;
+  /**
+   * A text and every form NFKC, CSS unescaping and percent decoding make of it, one after another in any order
+   * (a percent-escaped CSS escape, say), up to DECODE_ROUNDS rounds: what the commercial-host check reads.
+   */
+  function decodings(text) {
+    const seen = new Set([text]);
+    let round = [text];
+    for (let i = 0; i < DECODE_ROUNDS && round.length; i += 1) {
+      const next = [];
+      for (const t of round) {
+        for (const decode of DECODERS) {
+          let d;
+          try { d = decode(t); } catch { continue; }
+          if (!seen.has(d)) { seen.add(d); next.push(d); }
+        }
+      }
+      round = next;
+    }
+    return [...seen];
+  }
+
   /**
    * Every place a commercial host shows in the payload (ADR 0007, the commercial-host exit check): in a URL
    * or anywhere else in any string, as written, NFKC, CSS-unescaped or percent-decoded, a string next to a
@@ -39,11 +62,8 @@
   function commercialFindings(payload, commercialHosts) {
     const findings = [];
     const check = (text, path) => {
-      const plain = String(text);
-      const hit = [plain, plain.normalize('NFKC'), S.cssUnescape(plain), S.percentDecode(plain)].some((t) => {
-        const variants = [t, t.normalize('NFKC')];
-        return variants.some((v) => (v.match(HOST_LIKE) || []).some((token) => S.hostAllowed(S.parsedHost(token), commercialHosts)));
-      });
+      const hit = decodings(String(text))
+        .some((v) => (v.match(HOST_LIKE) || []).some((token) => S.hostAllowed(S.parsedHost(token), commercialHosts)));
       if (hit) findings.push({ path: path || '(root)', kinds: ['commercial-host'] });
     };
     const walk = (v, path) => {

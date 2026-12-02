@@ -108,6 +108,10 @@ test('the commercial-host check finds a commercial host anywhere, in any form, a
     payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop%2Eexample%2Ecom'] })]),
     payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop．example．com'] })]),
     payloadOf([nav('https://site-1.invalid/a'), step({ type: 'click', url: ALIAS, target: { role: 'button', selector: '#shop\\.example\\.com' } })]),
+    // Decodings one after another: a percent-escaped CSS escape, a CSS-escaped percent escape, full-width under both.
+    payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop%5C.example%5C.com'] })]),
+    payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop\\25 2Eexample%2Ecom'] })]),
+    payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop％2Eexample\\2e com'] })]),
     // Two strings next to each other in runs read as one text.
     payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop.exam', 'ple.com'] })]),
     payloadOf([nav('https://site-1.invalid/a')], { webmcpTools: [{ site: ['https://shop.example.com'], tools: [] }] })
