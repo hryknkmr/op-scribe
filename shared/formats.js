@@ -182,8 +182,11 @@
 
     const rest = JSON.parse(JSON.stringify(payload));
     const pieces = [];
-    const take = (obj, key, path, category) => {
-      if (!obj || typeof obj !== 'object' || obj[key] === undefined || !reveal[category]) return;
+    // A position of runs (a page's text, a typed value, an argument) keeps a URL written in it by the url rule
+    // whatever its own category (keepFor): with url chosen it is scanned by position too, its patterns kept
+    // only when its own category is chosen.
+    const take = (obj, key, path, category, runs = false) => {
+      if (!obj || typeof obj !== 'object' || obj[key] === undefined || !(reveal[category] || (runs && reveal.url))) return;
       pieces.push({ path, value: obj[key], category });
       delete obj[key];
     };
@@ -205,17 +208,19 @@
     steps.forEach((step, i) => {
       if (!step || step.env !== 'standard') return;
       const at = `recording.steps[${i}]`;
+      // Read before the URL is taken out of this copy: a note with a URL is the page agent's (W8).
+      const agentNote = step.type === 'note' && step.source === 'agent' && step.url !== undefined;
       take(step, 'url', `${at}.url`, 'url');
       take(step.target, 'href', `${at}.target.href`, 'url');
       const field = step.value?.field;
-      if (field === 'secret') take(step, 'value', `${at}.value`, 'secret');
-      else if (field && field !== 'file') take(step, 'value', `${at}.value`, 'input');
+      if (field === 'secret') take(step, 'value', `${at}.value`, 'secret', true);
+      else if (field && field !== 'file') take(step, 'value', `${at}.value`, 'input', true);
       // Only the leaves of the arguments (W1): their keys, which the page named, stay with the rest.
-      if (reveal.input) takeLeaves(step, 'args', `${at}.args`);
-      take(step.target, 'name', `${at}.target.name`, 'text');
-      if (step.type === 'notice') take(step, 'notice', `${at}.notice`, 'text');
+      if (reveal.input || reveal.url) takeLeaves(step, 'args', `${at}.args`);
+      take(step.target, 'name', `${at}.target.name`, 'text', true);
+      if (step.type === 'notice') take(step, 'notice', `${at}.notice`, 'text', true);
       // The page agent's note only; a note written in the panel is the tester's own text (ADR 0007).
-      if (step.type === 'note' && step.source === 'agent' && step.url !== undefined) take(step, 'note', `${at}.note`, 'text');
+      if (agentNote) take(step, 'note', `${at}.note`, 'text', true);
     });
     // A site's URL is no step's: kept only when its host is not commercial, which the check above settles.
     (Array.isArray(rec.webmcpTools) ? rec.webmcpTools : []).forEach((w, i) => take(w, 'site', `recording.webmcpTools[${i}].site`, 'url'));
