@@ -117,6 +117,9 @@ button:disabled { opacity: 0.5; cursor: default; }
   gap: 0.4rem;
 }
 
+.check { display: flex; gap: 0.4rem; align-items: center; font-size: 0.8rem; }
+.check input { margin: 0; }
+
 /* display: grid above would show a hidden callout (the origin gate, the start confirmation). */
 .callout[hidden] { display: none; }
 .callout p { margin: 0; font-size: 0.75rem; }

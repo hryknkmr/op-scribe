@@ -167,21 +167,22 @@ test("op-scribe rec-…（下書き）", async ({ page, context }) => {
 
 出口の検査（オーナー判断 2026-11-05、ADR 0005）: 構造の検査に加え、伏せ忘れの検査は、ファイルの全文ではなく、作るもとにしたステップと、記録の文字を入れた各リテラル（エスケープを戻した文字）にかけます。生成したコード（`page` や `await`）はページの文字ではないので、そうした語を「必ず伏せる語」に登録していても、その語を含む記録でなければ止まりません。
 
-## 送信ペイロード（`op-scribe.recording/v5`）
+## 送信ペイロード（`op-scribe.recording/v6`）
 
-拡張は v5 を作ります。受信サーバと出口の検査は、v3・v4 も受け付けます（`schema` を読み、その版の形だけで全体を検査します。古い版に新しい版の欄があれば拒否します）。
+拡張は v6 を作ります。受信サーバと出口の検査は、v3〜v5 も受け付けます（`schema` を読み、その版の形だけで全体を検査します。古い版に新しい版の欄があれば拒否します）。
 
 形の唯一の定義は `shared/payload.js` の `SHAPE` です。各欄が [ADR 0003](adr/0003-privacy-guarantee-matrix.md)
 の表のどの行で扱いが決まるかも、そこに書いてあります（テストで突き合わせます）。
 
 ```jsonc
 {
-  "schema": "op-scribe.recording/v5",
+  "schema": "op-scribe.recording/v6",
   "privacy": {
     "policy": "commercial-strict/1",
     "coverage": "commercial | standard | mixed | none",
     "hostsAliased": 1,
-    "redactions": { "text": 2, "email": 1 }
+    "redactions": { "text": 2, "email": 1 },
+    "reveal": ["url", "secret"]
   },
   "recording": {
     "id": "rec-…",
@@ -220,6 +221,10 @@ test("op-scribe rec-…（下書き）", async ({ page, context }) => {
 
 - `privacy.redactions` は、今の記録に残っている伏せ字の、種類ごとの数です。拡張は記録を保存するたびに、記録全体から数え直します。上限などで記録しなかったステップ、削除したステップ、判定を付け直して消えた実際の結果の分は数えません。URL の伏せ字は、パスの ID を `id`、`@` で始まるパスの部分を `user`、クエリの値を `query`、それ以外の伏せた箇所と丸ごと伏せた URL を `url` として数えます（`recording.startUrl` はステップの URL なので、そのステップで数えます。捨てたフラグメントは伏せ字が残らないので数えません）。
 - `t` は記録開始からの経過ミリ秒です。`endedAt` は v4 以降では `startedAt` より前になりません。
+- v6 で足した欄（[ADR 0007](adr/0007-reveal-by-the-tester.md)）:
+  - `privacy.reveal` は、テスターが記録の開始のときに「伏せずに記録する」と選んだ対象の一覧です（`url` `input` `secret` `text` の順に、選んだものを 1 回ずつ）。何も選んでいなければ欄がありません（空の一覧は不正です）。
+  - この欄があると、standard のステップの選んだ対象の位置にだけ、伏せていない値があります（`secret`・`pii` の欄の `kept`、伏せていない URL など）。`commercial` のステップは、この欄があっても今までどおり伏せてあります。登録語は、どの対象を選んでも `{ "redacted": "masked" }` になります。
+  - この欄のある送信データは、手元の保存とコピーにだけ使います。拡張は送信せず、受信サーバは 422 で拒否します。`reproduction.generator` は `on-device-ai` になりません。
 - v5 で足した欄（#40）:
   - `tab` は、そのステップが起きたタブの番号です。記録に加わった順に 1 から振り、1 は記録を始めたタブです。1 つの記録に加われるタブは、閉じたものも含めて 100 までです（`tabsJoined`）。タブを閉じても番号は変わらず、ほかのタブに振り直しません。サイドパネルで書いたメモ（`type: "note"`・`url` なし）には付きません。実タブ ID や、どのタブから開いたかは出ません。
 - v4 で足した欄（[ADR 0005](adr/0005-output-formats-for-readers.md)）:

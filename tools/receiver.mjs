@@ -68,8 +68,14 @@ createServer(async (req, res) => {
   } catch {
     return reply(res, 400, { error: 'invalid json' });
   }
-  // v3, v4 (ADR 0005) and v5 (#40): checkPayload checks each against its own version's shape.
+  // v3, v4 (ADR 0005), v5 (#40) and v6 (ADR 0007): checkPayload checks each against its own version's shape.
   if (!SCHEMAS.includes(payload?.schema)) return reply(res, 422, { error: 'unknown schema' });
+  // A recording that keeps values as recorded is never received (ADR 0007, R1): refused before anything in
+  // it is processed, checked, logged or stored. This receiver has no commercial hosts list to check it with.
+  if (payload?.privacy && typeof payload.privacy === 'object' && Object.hasOwn(payload.privacy, 'reveal')) {
+    console.warn('rejected: values kept as recorded');
+    return reply(res, 422, { error: 'values kept as recorded' });
+  }
 
   let problems;
   try {

@@ -89,7 +89,7 @@ test('buildPayload carries no local-only state and passes both exit checks', () 
   for (const leak of ['tabId', 'tabIds', 'tabOrder', 'waitingTabIds', 'openingTabIds', 'aliases', 'grantedPatterns', 'intranet.corp.invalid', 'shop.corp.invalid', 'userAgent', 'commercialHosts']) {
     assert.ok(!json.includes(leak), `payload contains ${leak}`);
   }
-  assert.equal(payload.schema, 'op-scribe.recording/v5');
+  assert.equal(payload.schema, 'op-scribe.recording/v6');
   assert.deepEqual(payload.privacy, { policy: 'commercial-strict/1', coverage: 'commercial', hostsAliased: 1, redactions: { text: 1, secret: 1 } });
   assert.deepEqual(P.checkPayload(payload), []);
   assert.deepEqual(S.finalScan(payload, { keywords: ['intranet.corp.invalid'] }), []);
@@ -718,8 +718,10 @@ test('each kind of step has the source W7 gives it (row W7; review of #37 R9)', 
 
 // ------------------------------------------------------------- ADR 0005 (v4)
 
-test('v3, v4 and v5 are accepted, each against its own shape, and any other schema is refused (ADR 0005, M1; #40)', () => {
-  const v5 = build(rec);
+test('v3, v4, v5 and v6 are accepted, each against its own shape, and any other schema is refused (ADR 0005, M1; #40)', () => {
+  const v6 = build(rec);
+  assert.deepEqual(P.checkPayload(v6), []);
+  const v5 = { ...clone(v6), schema: 'op-scribe.recording/v5' };
   assert.deepEqual(P.checkPayload(v5), []);
   // The same recording as v4: no tab on any step.
   const v4 = clone(v5);
@@ -740,7 +742,7 @@ test('v3, v4 and v5 are accepted, each against its own shape, and any other sche
   const tabbed = clone(v4);
   tabbed.recording.steps[0].tab = 1;
   assert.deepEqual(P.checkPayload(tabbed), [{ path: 'recording.steps[0]', problem: 'unknown field tab' }]);
-  for (const schema of ['op-scribe.recording/v2', 'op-scribe.recording/v6', undefined]) {
+  for (const schema of ['op-scribe.recording/v2', 'op-scribe.recording/v7', undefined]) {
     assert.deepEqual(P.checkPayload({ ...clone(v5), schema }), [{ path: 'schema', problem: 'unknown schema' }]);
   }
   assert.deepEqual(P.checkPayload(null), [{ path: 'schema', problem: 'unknown schema' }]);

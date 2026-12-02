@@ -30,6 +30,17 @@
             <input id="target-version" type="text" maxlength="80" placeholder="例: 2.3.0">
           </label>
         </fieldset>
+        <fieldset class="fields" id="reveal-fields">
+          <legend>伏せずに記録する対象（この記録だけ。どれも選ばなくてよい）</legend>
+          <label class="check"><input id="reveal-url" type="checkbox"> URL（実際のホスト・クエリ・フラグメント）</label>
+          <label class="check"><input id="reveal-input" type="checkbox"> 入力した値（メールアドレスなども。秘匿の欄は除く）</label>
+          <label class="check"><input id="reveal-secret" type="checkbox"> パスワードなど秘匿の欄の値</label>
+          <label class="check"><input id="reveal-text" type="checkbox"> ページの文（要素の名前・通知・ページからのメモ）</label>
+          <p class="hint">
+            選んだ対象は伏せずに記録します。商用環境のホストとそのステップでは、選んでも伏せます。登録語は伏せたままです。
+            選んだ記録は送信できず、保存とコピーだけになります。オンデバイス AI も使いません。
+          </p>
+        </fieldset>
         <label class="field">
           <span>やっていないこと（停止するときに記録する。空欄でよい）</span>
           <input id="not-tested" type="text" maxlength="300" placeholder="例: 決済と返品は確かめていない" disabled>
@@ -38,6 +49,9 @@
           <button id="rec-start" type="button">記録開始</button>
           <button id="rec-stop" type="button" class="secondary" disabled>停止</button>
           <button id="rec-clear" type="button" class="secondary" disabled>破棄</button>
+        </div>
+        <div id="reveal-banner" class="callout" hidden>
+          <p id="reveal-banner-text"></p>
         </div>
         <div id="start-confirm" class="callout" hidden>
           <p id="start-confirm-text"></p>
