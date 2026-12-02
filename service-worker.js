@@ -93,7 +93,9 @@ function mutate(fn) {
       }
     }
     if (result?.remove) await chrome.storage.session.remove(REC_KEY);
-    if (result?.save || result?.remove) await broadcast({ type: 'REC_CHANGED' });
+    // A start is told as one (ADR 0007): every panel drops the choice its form held, whenever it reads the
+    // recording next and whatever it finds then.
+    if (result?.save || result?.remove) await broadcast({ type: 'REC_CHANGED', ...(result.started && { started: true }) });
     await result?.after?.();
     return result?.reply;
   });
@@ -255,7 +257,7 @@ async function start({ tabId, url, scope, targetVersion, expectedPrevious, revea
     }
     // After the save: the injected script asks at once whether this tab is recording.
     // A failed injection is not a failed start: the registered scripts still reach the next page.
-    return { save: rec, reply: { ok: true, id: rec.id }, after: () => injectNow(tabId), undo };
+    return { save: rec, started: true, reply: { ok: true, id: rec.id }, after: () => injectNow(tabId), undo };
   });
 }
 

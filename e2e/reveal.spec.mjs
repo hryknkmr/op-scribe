@@ -135,3 +135,118 @@ test('a recording that keeps nothing is sent as before, as v6 without privacy.re
   expect(body.schema).toBe('op-scribe.recording/v6');
   expect(Object.hasOwn(body.privacy, 'reveal')).toBe(false);
 });
+
+test('the "all four" box sets the four boxes, and the start sends only what they show', async ({ context, panel }) => {
+  const site = await context.newPage();
+  await site.goto('http://a.test/');
+  const ui = panel.page;
+  await ui.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'http://a.test/*' });
+    chrome.tabs.query = async () => [tab];
+  });
+  await panel.send('CLEAR');
+  await openSection(ui, 'rec-start');
+  const boxes = ['reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text'].map((id) => ui.locator(`#${id}`));
+  const all = ui.locator('#reveal-all');
+  const mixed = () => all.evaluate((box) => box.indeterminate);
+
+  await all.check();
+  for (const box of boxes) await expect(box).toBeChecked();
+  // One taken off: the all box is mixed, neither checked nor clear.
+  await boxes[2].uncheck();
+  await expect(all).not.toBeChecked();
+  expect(await mixed()).toBe(true);
+  // All four by hand: the all box follows.
+  await boxes[2].check();
+  await expect(all).toBeChecked();
+  expect(await mixed()).toBe(false);
+  await all.uncheck();
+  for (const box of boxes) await expect(box).not.toBeChecked();
+  expect(await mixed()).toBe(false);
+
+  await all.check();
+  await ui.locator('#rec-start').click();
+  await expect.poll(async () => (await panel.recording())?.state).toBe('recording');
+  expect((await panel.recording()).policy.reveal).toEqual({ url: true, input: true, secret: true, text: true });
+  // For that recording only: clear again, and off while it records.
+  await expect(all).not.toBeChecked();
+  await expect(all).toBeDisabled();
+  await expect(ui.locator('#reveal-banner-text')).toContainText('URL');
+});
+
+test('a choice left in the form is cleared when a recording starts elsewhere, and never reaches the next start', async ({ context, panel }) => {
+  const site = await context.newPage();
+  await site.goto('http://a.test/');
+  const ui = panel.page;
+  await panel.send('CLEAR');
+  await openSection(ui, 'rec-start');
+  await ui.locator('#reveal-all').check();
+  await expect(ui.locator('#reveal-secret')).toBeChecked();
+  // Started without this form (another panel, another window): the worker is told directly.
+  await panel.start(site);
+  await expect(ui.locator('#reveal-all')).toBeDisabled();
+  await panel.stop();
+  await expect(ui.locator('#reveal-all')).toBeEnabled();
+  for (const id of ['reveal-all', 'reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text']) await expect(ui.locator(`#${id}`)).not.toBeChecked();
+  expect(await ui.locator('#reveal-all').evaluate((box) => box.indeterminate)).toBe(false);
+});
+
+test('a recording another panel starts and stops before this one draws still clears the choice', async ({ context, panel }) => {
+  const site = await context.newPage();
+  await site.goto('http://a.test/');
+  const ui = panel.page;
+  await ui.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'http://a.test/*' });
+    chrome.tabs.query = async () => [tab];
+  });
+  await panel.send('CLEAR');
+  await openSection(ui, 'rec-start');
+  await ui.locator('#reveal-all').check();
+  // This panel reads no recording while another one starts and stops: it never sees the recording under way.
+  await ui.evaluate(() => {
+    const get = chrome.storage.session.get.bind(chrome.storage.session);
+    window.__held = true;
+    chrome.storage.session.get = async (key) => {
+      const got = await get(key);
+      return window.__held ? { ...got, opsRecording: undefined } : got;
+    };
+  });
+  await panel.start(site);
+  await panel.stop();
+  // The start was told as one: the choice is gone before the panel reads anything.
+  await expect(ui.locator('#reveal-all')).not.toBeChecked();
+  await ui.evaluate(() => { window.__held = false; });
+  await site.reload(); // the panel draws again for its tab, and sees only the stopped recording
+  await expect(ui.locator('#rec-state')).toHaveText('停止（記録あり）');
+  for (const id of ['reveal-all', 'reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text']) await expect(ui.locator(`#${id}`)).not.toBeChecked();
+});
+
+test('a recording another panel starts, stops and discards before this one draws still clears the choice', async ({ context, panel }) => {
+  const site = await context.newPage();
+  await site.goto('http://a.test/');
+  const ui = panel.page;
+  await ui.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'http://a.test/*' });
+    chrome.tabs.query = async () => [tab];
+  });
+  await panel.send('CLEAR');
+  await openSection(ui, 'rec-start');
+  await ui.locator('#reveal-all').check();
+  // This panel reads no recording until the other is gone: it sees none before and none after.
+  await ui.evaluate(() => {
+    const get = chrome.storage.session.get.bind(chrome.storage.session);
+    window.__held = true;
+    chrome.storage.session.get = async (key) => {
+      const got = await get(key);
+      return window.__held ? { ...got, opsRecording: undefined } : got;
+    };
+  });
+  await panel.start(site);
+  await panel.stop();
+  await panel.send('CLEAR');
+  await expect.poll(async () => await panel.recording()).toBeFalsy();
+  await ui.evaluate(() => { window.__held = false; });
+  await site.reload();
+  await expect(ui.locator('#rec-state')).toHaveText('停止中');
+  for (const id of ['reveal-all', 'reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text']) await expect(ui.locator(`#${id}`)).not.toBeChecked();
+});
