@@ -956,7 +956,8 @@
     parsedHost,
     aliasedHosts,
     finalScan,
-    cssUnescape
+    cssUnescape,
+    percentDecode
   };
 
   root.OpScribeSanitize = api;
