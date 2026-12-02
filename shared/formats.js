@@ -29,6 +29,10 @@
   }
 
   // A host name anywhere in a text: labels of letters, digits and hyphens joined by dots.
+  // A URL with an authority (absolute or protocol-relative), up to where its authority ends.
+  const URL_SHAPED = /(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s<>"'‹›\/?#\\]+/giu;
+  // An IPv6 literal in brackets, anywhere.
+  const IPV6_LITERAL = /\[[0-9a-f:.]+\]/giu;
   const HOST_LIKE = /[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 
   // The dots a URL's host parser reads as "." (WHATWG URL: U+3002, U+FF0E, U+FF61), which NFKC leaves but U+FF0E.
@@ -63,9 +67,16 @@
    */
   function commercialFindings(payload, commercialHosts) {
     const findings = [];
+    // A host as the URL parser makes it ([2001:db8::1], 127.0.0.1 from 2130706433), with or without its brackets.
+    const commercial = (host) => S.hostAllowed(host, commercialHosts) || S.hostAllowed(host.replace(/^\[(.*)\]$/, '$1'), commercialHosts);
+    const urlHost = (m) => {
+      try { return S.parsedHost(new URL(m.startsWith('//') ? `https:${m}` : m).hostname); } catch { return null; }
+    };
     const check = (text, path) => {
-      const hit = decodings(String(text))
-        .some((v) => (v.match(HOST_LIKE) || []).some((token) => S.hostAllowed(S.parsedHost(token), commercialHosts)));
+      const hit = decodings(String(text)).some((v) => (v.match(HOST_LIKE) || []).some((token) => commercial(S.parsedHost(token)))
+        // Every URL-shaped string by its own host, which need not hold a dot (an IPv6 literal, an IPv4 number).
+        || (v.match(URL_SHAPED) || []).some((m) => { const host = urlHost(m); return host !== null && commercial(host); })
+        || (v.match(IPV6_LITERAL) || []).some((m) => commercial(S.parsedHost(m))));
       if (hit) findings.push({ path: path || '(root)', kinds: ['commercial-host'] });
     };
     const walk = (v, path) => {

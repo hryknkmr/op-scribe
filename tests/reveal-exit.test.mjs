@@ -124,6 +124,14 @@ test('the commercial-host check finds a commercial host anywhere, in any form, a
     assert.ok(kinds(F.exitScan(payload, scan, context)).includes('commercial-host'), JSON.stringify(payload.recording));
   }
   assert.deepEqual(F.exitScan(payloadOf([nav('https://beta.example.com/a')]), scan, context), []);
+  // A host without a dot, by what the URL parser makes of it: an IPv6 literal, an IPv4 address as one number.
+  const ipScan = { ...scan, commercialHosts: ['[2001:db8::1]', '127.0.0.1', '2001:db8::2', 'intranet'] };
+  for (const url of ['https://[2001:db8::1]/account', 'http://2130706433/', 'http://0x7f.1/', 'https://[2001:db8:0::2]:8443/x', 'http://intranet/a', '//user@intranet/a']) {
+    assert.ok(kinds(F.exitScan(payloadOf([nav(url)]), ipScan, context)).includes('commercial-host'), url);
+  }
+  const literal = step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['[2001:db8::1] で落ちた'] });
+  assert.ok(kinds(F.exitScan(payloadOf([nav('https://site-1.invalid/a'), literal]), ipScan, context)).includes('commercial-host'));
+  assert.deepEqual(F.exitScan(payloadOf([nav('https://[2001:db8::9]/a')]), ipScan, context), []);
   // shop.example.com.evil.test is no commercial host; example.com alone is no host of *.pay.example.com either.
   assert.deepEqual(F.exitScan(payloadOf([nav('https://shop.example.com.evil.test/a')]), scan, context), []);
   for (const commercialHosts of [undefined, null, 'shop.example.com']) {
