@@ -119,6 +119,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .check { display: flex; gap: 0.4rem; align-items: center; font-size: 0.8rem; }
 .check input { margin: 0; }
+.check.all { font-weight: 600; }
 
 /* display: grid above would show a hidden callout (the origin gate, the start confirmation). */
 .callout[hidden] { display: none; }

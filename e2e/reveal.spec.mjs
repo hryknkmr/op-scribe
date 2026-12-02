@@ -135,3 +135,41 @@ test('a recording that keeps nothing is sent as before, as v6 without privacy.re
   expect(body.schema).toBe('op-scribe.recording/v6');
   expect(Object.hasOwn(body.privacy, 'reveal')).toBe(false);
 });
+
+test('the "all four" box sets the four boxes, and the start sends only what they show', async ({ context, panel }) => {
+  const site = await context.newPage();
+  await site.goto('http://a.test/');
+  const ui = panel.page;
+  await ui.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'http://a.test/*' });
+    chrome.tabs.query = async () => [tab];
+  });
+  await panel.send('CLEAR');
+  await openSection(ui, 'rec-start');
+  const boxes = ['reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text'].map((id) => ui.locator(`#${id}`));
+  const all = ui.locator('#reveal-all');
+  const mixed = () => all.evaluate((box) => box.indeterminate);
+
+  await all.check();
+  for (const box of boxes) await expect(box).toBeChecked();
+  // One taken off: the all box is mixed, neither checked nor clear.
+  await boxes[2].uncheck();
+  await expect(all).not.toBeChecked();
+  expect(await mixed()).toBe(true);
+  // All four by hand: the all box follows.
+  await boxes[2].check();
+  await expect(all).toBeChecked();
+  expect(await mixed()).toBe(false);
+  await all.uncheck();
+  for (const box of boxes) await expect(box).not.toBeChecked();
+  expect(await mixed()).toBe(false);
+
+  await all.check();
+  await ui.locator('#rec-start').click();
+  await expect.poll(async () => (await panel.recording())?.state).toBe('recording');
+  expect((await panel.recording()).policy.reveal).toEqual({ url: true, input: true, secret: true, text: true });
+  // For that recording only: clear again, and off while it records.
+  await expect(all).not.toBeChecked();
+  await expect(all).toBeDisabled();
+  await expect(ui.locator('#reveal-banner-text')).toContainText('URL');
+});

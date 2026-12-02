@@ -41,6 +41,7 @@ const ui = {
   continueStart: el('continue-start'),
   scope: el('scope'),
   reveal: Object.fromEntries(['url', 'input', 'secret', 'text'].map((k) => [k, el(`reveal-${k}`)])),
+  revealAll: el('reveal-all'),
   revealBanner: el('reveal-banner'),
   revealBannerText: el('reveal-banner-text'),
   targetVersion: el('target-version'),
@@ -414,6 +415,8 @@ function render() {
   ui.scope.disabled = isRecording;
   ui.targetVersion.disabled = isRecording;
   for (const box of Object.values(ui.reveal)) box.disabled = isRecording;
+  ui.revealAll.disabled = isRecording;
+  syncRevealAll();
   const kept = revealOf(rec);
   ui.revealBanner.hidden = !kept.length;
   ui.revealBannerText.textContent = kept.length
@@ -579,7 +582,24 @@ let continueFrom = null;
 /** What was chosen is for one recording only (ADR 0007): never carried to the next by the form. */
 function clearReveal() {
   for (const box of Object.values(ui.reveal)) box.checked = false;
+  syncRevealAll();
 }
+
+/**
+ * The "all four" box only sets the four boxes: what is sent at the start is always read from them,
+ * so it chooses nothing they do not show. Checked when all four are, mixed when some are.
+ */
+function syncRevealAll() {
+  const boxes = Object.values(ui.reveal);
+  const on = boxes.filter((box) => box.checked).length;
+  ui.revealAll.checked = on === boxes.length;
+  ui.revealAll.indeterminate = on > 0 && on < boxes.length;
+}
+ui.revealAll.addEventListener('change', () => {
+  for (const box of Object.values(ui.reveal)) box.checked = ui.revealAll.checked;
+  syncRevealAll();
+});
+for (const box of Object.values(ui.reveal)) box.addEventListener('change', syncRevealAll);
 
 function endContinuation() {
   // The choices the continuation filled in go with it, whether it started, was cancelled or was cleared.
@@ -701,6 +721,7 @@ ui.continueStart.addEventListener('click', () => {
   // The continuation keeps what the recording it continues chose (ADR 0007): the tester sees it and may change it.
   const chosen = revealOf(recording);
   for (const [k, box] of Object.entries(ui.reveal)) box.checked = chosen.includes(k);
+  syncRevealAll();
   ui.continueHint.textContent = `続きの記録の「対象と範囲」と「対象のバージョン」を確かめて、「記録開始」を押してください。あとでつなげられるよう、「対象と範囲」に前の記録の ID（${from}）を書き足すことをおすすめします`;
   ui.scope.closest('details').open = true;
   ui.scope.focus();
