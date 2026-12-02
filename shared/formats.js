@@ -6,6 +6,8 @@
  * through finalScan with the keywords as they are now and the real hosts behind
  * the aliases (AGENTS.md: every exit runs both). A text with a finding is not
  * returned, only the finding: the side panel copies or saves only what comes back.
+ * exitScan is the side panel's exit scan of a payload: finalScan, by position for a
+ * recording that keeps something as recorded (ADR 0007), with the commercial-host check.
  *
  * Classic script for the same reasons as shared/sanitize.js.
  */
@@ -16,9 +18,143 @@
   const D = root.OpScribeDescribe || require('./describe.js');
   const P = root.OpScribePayload || require('./payload.js');
   const PW = root.OpScribePlaywright || require('./playwright.js');
+  const { REVEAL_CATEGORIES, stepContext } = root.OpScribeLimits || require('./limits.js');
+
+  // ------------------------------------------------------------------- the exit scan (ADR 0007)
+
+  /** What a checked context reveals (limits.js), or null for none, a context that is not checked, or nothing chosen. */
+  function revealOf(context) {
+    const reveal = stepContext(context, 'standard')?.reveal;
+    return reveal && REVEAL_CATEGORIES.some((k) => reveal[k] === true) ? reveal : null;
+  }
+
+  // A host name anywhere in a text: labels of letters, digits and hyphens joined by dots.
+  const HOST_LIKE = /[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 
   /**
-   * payload: what buildPayload made. scan: { keywords, hosts } for finalScan.
+   * Every place a commercial host shows in the payload (ADR 0007, the commercial-host exit check): in a URL
+   * or anywhere else in any string, as written, NFKC, CSS-unescaped or percent-decoded, a string next to a
+   * string in runs read as one text too. The payload does not carry the list, so checkPayload cannot do this.
+   */
+  function commercialFindings(payload, commercialHosts) {
+    const findings = [];
+    const check = (text, path) => {
+      const plain = String(text);
+      const hit = [plain, plain.normalize('NFKC'), S.cssUnescape(plain), S.percentDecode(plain)].some((t) => {
+        const variants = [t, t.normalize('NFKC')];
+        return variants.some((v) => (v.match(HOST_LIKE) || []).some((token) => S.hostAllowed(S.parsedHost(token), commercialHosts)));
+      });
+      if (hit) findings.push({ path: path || '(root)', kinds: ['commercial-host'] });
+    };
+    const walk = (v, path) => {
+      if (typeof v === 'string') return check(v, path);
+      if (Array.isArray(v)) {
+        let joined = [];
+        const flush = (i) => {
+          if (joined.length > 1) check(joined.join(''), `${path}[${i}]`);
+          joined = [];
+        };
+        v.forEach((item, i) => {
+          walk(item, `${path}[${i}]`);
+          if (typeof item === 'string') joined.push(item);
+          else flush(i - 1);
+        });
+        flush(v.length - 1);
+        return undefined;
+      }
+      if (v && typeof v === 'object') {
+        for (const [k, item] of Object.entries(v)) {
+          check(k, `${path}{key}`);
+          walk(item, path ? `${path}.${k}` : k);
+        }
+      }
+      return undefined;
+    };
+    walk(payload, '');
+    return findings;
+  }
+
+  const prefixed = (base, findings) => findings.map((f) => ({ ...f,
+    path: f.path === '(root)' ? base : `${base}${f.path.startsWith('[') ? '' : '.'}${f.path}` }));
+
+  /** A value with every URL in it that may stay (urlMayStay) taken out, for the real-host scan (K5) only. */
+  function withoutKeptUrls(value, commercialHosts) {
+    const URL_LIKE = /(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s<>"'‹›]+/giu;
+    const strip = (v) => {
+      if (typeof v === 'string') return v.replace(URL_LIKE, (m, offset, all) => (S.urlMayStay(m, commercialHosts, all.slice(offset + m.length)) ? ' ' : m));
+      if (Array.isArray(v)) return v.map(strip);
+      if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, item]) => [k, strip(item)]));
+      return v;
+    };
+    return strip(value);
+  }
+
+  /**
+   * The exit's best-effort scan (E6) of a payload that passed checkPayload, by position (ADR 0007).
+   * scan: { keywords, hosts, commercialHosts }; context: a checked context (limits.js) for this payload.
+   * Without a checked context that reveals something, this is finalScan on the whole payload, as before.
+   * With one: the commercial-host check first (a missing list stops every such payload: fail closed), then
+   * each value in a position of a chosen category, in a standard step, is scanned keeping its patterns;
+   * everything else as before. A keyword (K2) is looked for everywhere; a real host (K5) everywhere but in a
+   * URL position or a URL that may stay. A template Markdown that is exactly what the recording makes is
+   * judged by the recording it is made from (as the Gherkin); a Markdown edited by hand is scanned as written.
+   */
+  function exitScan(payload, scan, context) {
+    const base = { keywords: scan.keywords, hosts: scan.hosts };
+    const reveal = revealOf(context);
+    if (!reveal) return S.finalScan(payload, base);
+    const commercial = scan.commercialHosts;
+    if (!Array.isArray(commercial)) return [{ path: '(policy)', kinds: ['commercial-hosts-unknown'] }];
+    const findings = commercialFindings(payload, commercial);
+
+    const rest = JSON.parse(JSON.stringify(payload));
+    const pieces = [];
+    const take = (obj, key, path, category) => {
+      if (!obj || typeof obj !== 'object' || obj[key] === undefined || !reveal[category]) return;
+      pieces.push({ path, value: obj[key], category });
+      delete obj[key];
+    };
+    const rec = rest.recording;
+    const steps = Array.isArray(rec.steps) ? rec.steps : [];
+    const start = S.renderRuns(rec.startUrl);
+    const startStep = steps.find((s) => s.url !== undefined && S.renderRuns(s.url) === start);
+    if (startStep?.env === 'standard') take(rec, 'startUrl', 'recording.startUrl', 'url');
+    steps.forEach((step, i) => {
+      if (!step || step.env !== 'standard') return;
+      const at = `recording.steps[${i}]`;
+      take(step, 'url', `${at}.url`, 'url');
+      take(step.target, 'href', `${at}.target.href`, 'url');
+      const field = step.value?.field;
+      if (field === 'secret') take(step, 'value', `${at}.value`, 'secret');
+      else if (field && field !== 'file') take(step, 'value', `${at}.value`, 'input');
+      take(step, 'args', `${at}.args`, 'input');
+      take(step.target, 'name', `${at}.target.name`, 'text');
+      if (step.type === 'notice') take(step, 'notice', `${at}.notice`, 'text');
+      // The page agent's note only; a note written in the panel is the tester's own text (ADR 0007).
+      if (step.type === 'note' && step.source === 'agent' && step.url !== undefined) take(step, 'note', `${at}.note`, 'text');
+    });
+    // A site's URL is no step's: kept only when its host is not commercial, which the check above settles.
+    (Array.isArray(rec.webmcpTools) ? rec.webmcpTools : []).forEach((w, i) => take(w, 'site', `recording.webmcpTools[${i}].site`, 'url'));
+    const repro = rest.reproduction;
+    if (repro && repro.generator === 'template' && typeof repro.markdown === 'string'
+      && repro.markdown === D.toMarkdown(D.buildReproduction(payload.recording, context))) delete repro.markdown;
+
+    findings.push(...S.finalScan(rest, base));
+    for (const { path, value, category } of pieces) {
+      const keep = S.keepFor({ reveal, env: 'standard', commercialHosts: commercial }, category);
+      findings.push(...prefixed(path, S.finalScan(value, { keywords: scan.keywords, ...keep })));
+      if (category !== 'url') {
+        // The real hosts only (K5): what else this pass would report, the first pass has judged.
+        const hosts = S.finalScan(reveal.url ? withoutKeptUrls(value, commercial) : value, { hosts: scan.hosts, keepPatterns: true })
+          .filter((f) => f.kinds.includes('host')).map((f) => ({ ...f, kinds: ['host'] }));
+        findings.push(...prefixed(path, hosts));
+      }
+    }
+    return findings;
+  }
+
+  /**
+   * payload: what buildPayload made. scan: { keywords, hosts, commercialHosts } for the exit scan.
    * Returns { problems } when the payload fails the check, else
    * { tickets: [{ ref, text, findings }], session: { text, findings } | null, playwright: { text, findings } },
    * where text is null whenever findings is not empty. A session is null while
@@ -28,9 +164,12 @@
     // Each renderer takes the context of the checked payload, never one made from its recording (ADR 0007).
     const { problems, context } = P.checkedContextOf(payload);
     if (problems.length) return { problems };
+    // A recording that keeps something as recorded is judged by the positions of the recording each text is
+    // made from (ADR 0007): the texts hold what it kept, wherever the renderer writes it.
+    const revealed = revealOf(context) ? exitScan(payload, scan, context) : null;
     // scanned: what to scan when it is more than the text (the Playwright test's literals, unescaped).
     const guard = (text, scanned = text) => {
-      const findings = S.finalScan(scanned, scan);
+      const findings = revealed || S.finalScan(scanned, { keywords: scan.keywords, hosts: scan.hosts });
       return { text: findings.length ? null : text, findings };
     };
     // The Playwright draft (#2): not the whole file, but the steps it is made from and each literal that holds
@@ -45,7 +184,7 @@
     return { tickets, session: session === null ? null : guard(session), playwright: guardPlaywright(payload.recording) };
   }
 
-  const api = { checkedFormats };
+  const api = { checkedFormats, exitScan };
   root.OpScribeFormats = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -114,7 +114,8 @@ const KIND_LABELS = {
   text: '自由入力', secret: '秘匿値', email: 'メール', phone: '電話', card: 'カード', personal: '個人情報',
   keyword: '指定語', postal: '郵便番号', id: 'ID', ip: 'IP', number: '番号', query: 'クエリ値',
   hash: 'フラグメント', user: 'ユーザー名', host: 'ホスト', v: '値', url: 'URL', masked: '伏せ字',
-  nested: '入れ子の値', value: '値', file: 'ファイル'
+  nested: '入れ子の値', value: '値', file: 'ファイル',
+  'commercial-host': '商用環境のホスト', 'commercial-hosts-unknown': '商用環境のホストの一覧が使えない'
 };
 
 // ------------------------------------------------------------------ helpers
@@ -151,8 +152,11 @@ const scanWith = (rec) => (value) => S.finalScan(value, { keywords: settings.key
  * and the best-effort pattern scan.
  */
 function exitFindings(rec, payload) {
-  const shape = P.checkPayload(payload).map((p) => ({ path: p.path, kinds: [`形: ${p.problem}`] }));
-  return [...shape, ...scanWith(rec)(payload)];
+  const { problems, context } = P.checkedContextOf(payload);
+  const shape = problems.map((p) => ({ path: p.path, kinds: [`形: ${p.problem}`] }));
+  // By position only for a payload that passed the check, with its own context (ADR 0007); else the whole scan.
+  if (shape.length) return [...shape, ...scanWith(rec)(payload)];
+  return F.exitScan(payload, { keywords: settings.keywords, hosts: S.aliasedHosts(rec?.aliases), commercialHosts: rec?.policy?.commercialHosts }, context);
 }
 
 function describeFindings(findings) {
@@ -983,7 +987,7 @@ async function formatNow(which) {
   const rec = await loadRecording();
   if (!rec) return { error: '記録がありません' };
   const payload = P.buildPayload(rec, { generator: 'none', markdown: '' }, environment());
-  const made = F.checkedFormats(payload, { keywords: settings.keywords, hosts: S.aliasedHosts(rec.aliases) });
+  const made = F.checkedFormats(payload, { keywords: settings.keywords, hosts: S.aliasedHosts(rec.aliases), commercialHosts: rec.policy?.commercialHosts });
   if (made.problems) return { error: blockedMessage(made.problems.map((p) => ({ path: p.path, kinds: [`形: ${p.problem}`] }))) };
   const FORMATS = {
     session: { out: made.session, missing: '実施記録は、記録を止めてから作れます', name: `${rec.id}-session.md` },
