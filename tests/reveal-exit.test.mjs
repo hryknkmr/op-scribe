@@ -59,6 +59,11 @@ test('WebMCP arguments with input chosen; a selector is in no position', () => {
   const tool = step({ type: 'tool', source: 'agent', url: ALIAS, tool: ['search'], args: { q: { treatment: 'kept', field: 'arg', text: ['user@example.com'] } } });
   assert.deepEqual(F.exitScan(payloadOf([tool]), scan, checked({ input: true })), []);
   assert.ok(F.exitScan(payloadOf([tool]), scan, checked({ text: true })).length);
+  // A key the page named is no leaf: scanned as before, input chosen or not.
+  const keyed = step({ type: 'tool', source: 'agent', url: ALIAS, tool: ['search'],
+    args: { 'user@example.com': { treatment: 'kept', field: 'arg', text: ['safe'] }, list: [{ 'tok@example.com': { treatment: 'kept', field: 'arg', text: ['x'] } }] } });
+  assert.deepEqual(paths(F.exitScan(payloadOf([keyed]), scan, checked({ input: true }))).sort(),
+    ['recording.steps[0].args.list[0]{key}', 'recording.steps[0].args{key}']);
   const click = step({ type: 'click', url: ALIAS, target: { role: 'button', name: ['user@example.com'], selector: '#user@example.com' } });
   const found = F.exitScan(payloadOf([click]), scan, checked({ text: true, input: true }));
   assert.deepEqual(paths(found), ['recording.steps[0].target.selector']);

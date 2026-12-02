@@ -114,6 +114,16 @@
       pieces.push({ path, value: obj[key], category });
       delete obj[key];
     };
+    const takeLeaves = (parent, key, path) => {
+      const node = parent[key];
+      if (!node || typeof node !== 'object') return;
+      if (typeof node.treatment === 'string') {
+        pieces.push({ path, value: node, category: 'input' });
+        parent[key] = null;
+        return;
+      }
+      for (const k of Object.keys(node)) takeLeaves(node, k, Array.isArray(node) ? `${path}[${k}]` : `${path}.${k}`);
+    };
     const rec = rest.recording;
     const steps = Array.isArray(rec.steps) ? rec.steps : [];
     const start = S.renderRuns(rec.startUrl);
@@ -127,7 +137,8 @@
       const field = step.value?.field;
       if (field === 'secret') take(step, 'value', `${at}.value`, 'secret');
       else if (field && field !== 'file') take(step, 'value', `${at}.value`, 'input');
-      take(step, 'args', `${at}.args`, 'input');
+      // Only the leaves of the arguments (W1): their keys, which the page named, stay with the rest.
+      if (reveal.input) takeLeaves(step, 'args', `${at}.args`);
       take(step.target, 'name', `${at}.target.name`, 'text');
       if (step.type === 'notice') take(step, 'notice', `${at}.notice`, 'text');
       // The page agent's note only; a note written in the panel is the tester's own text (ADR 0007).
