@@ -112,6 +112,10 @@ test('the commercial-host check finds a commercial host anywhere, in any form, a
     payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop%5C.example%5C.com'] })]),
     payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop\\25 2Eexample%2Ecom'] })]),
     payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop％2Eexample\\2e com'] })]),
+    // The dots a URL's host parser reads as ".": U+3002 and U+FF61, alone and percent-escaped.
+    payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop\u3002example\u3002com'] })]),
+    payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop\uFF61example\uFF61com'] })]),
+    payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop%E3%80%82example%E3%80%82com'] })]),
     // Two strings next to each other in runs read as one text.
     payloadOf([nav('https://site-1.invalid/a'), step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['shop.exam', 'ple.com'] })]),
     payloadOf([nav('https://site-1.invalid/a')], { webmcpTools: [{ site: ['https://shop.example.com'], tools: [] }] })

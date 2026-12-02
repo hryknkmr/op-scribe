@@ -31,10 +31,12 @@
   // A host name anywhere in a text: labels of letters, digits and hyphens joined by dots.
   const HOST_LIKE = /[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 
-  const DECODERS = [(t) => t.normalize('NFKC'), S.cssUnescape, S.percentDecode];
+  // The dots a URL's host parser reads as "." (WHATWG URL: U+3002, U+FF0E, U+FF61), which NFKC leaves but U+FF0E.
+  const URL_DOTS = /[\u3002\uFF0E\uFF61]/g;
+  const DECODERS = [(t) => t.normalize('NFKC'), S.cssUnescape, S.percentDecode, (t) => t.replace(URL_DOTS, '.')];
   const DECODE_ROUNDS = 4;
   /**
-   * A text and every form NFKC, CSS unescaping and percent decoding make of it, one after another in any order
+   * A text and every form NFKC, CSS unescaping, percent decoding and the URL's dots make of it, one after another in any order
    * (a percent-escaped CSS escape, say), up to DECODE_ROUNDS rounds: what the commercial-host check reads.
    */
   function decodings(text) {
