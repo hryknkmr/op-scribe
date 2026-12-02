@@ -389,7 +389,8 @@ function verdictForm(rec, step) {
 /**
  * The recording the panel showed last. What is written for a recording (what was not tested) is
  * for that recording only: when another one is shown - discarded, a new start, another panel's
- * stop and start - the field is emptied, whichever way it changed (ADR 0005).
+ * stop and start - the field is emptied, whichever way it changed (ADR 0005), and so is the choice of
+ * what to keep as recorded (ADR 0007).
  */
 let shownRecordingId;
 
@@ -404,6 +405,9 @@ function render() {
     shownRecordingId = rec?.id ?? null;
     ui.notTested.value = '';
     stopError = '';
+    // So is what this form held to keep as recorded (ADR 0007): another recording came, even one another
+    // panel started and stopped before this one drew it, so it was for a start that did not happen here.
+    clearReveal();
   }
   const isRecording = rec?.state === 'recording';
   ui.recState.textContent = isRecording ? '記録中' : rec ? '停止（記録あり）' : '停止中';
