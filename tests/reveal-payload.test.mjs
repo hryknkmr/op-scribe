@@ -153,3 +153,33 @@ test('with url chosen, a URL whose own host is commercial stays in the masked fo
   bad.recording.steps.at(-1).target.href = ['https://site-1.invalid/o', { redacted: 'id' }, 'x'];
   assert.ok(problems(bad).some((p) => p.startsWith(`recording.steps[${payload.recording.steps.length - 1}].target.href`)));
 });
+
+test('with url alone chosen, a URL the masking kept inside a text, a typed value or an argument leaves by every exit', () => {
+  const link = 'https://beta.example.com/o?mail=user@example.com';
+  const rec = recordingWith({ url: true }, [
+    { type: 'input', pageUrl: BETA, target: { role: 'textbox', tag: 'input', name: '欄' }, field: META.text,
+      ...(() => { const m = S.maskFieldValue(`見て ${link}`, META.text, { env: 'standard', keywords: settings.keywords, reveal: { url: true }, commercialHosts: settings.commercialHosts }); return { value: m.value, valueKinds: m.kinds }; })() },
+    { type: 'click', pageUrl: BETA, target: { role: 'link', tag: 'a', name: `開く ${link}` } },
+    { type: 'notice', pageUrl: BETA, notice: [`送りました ${link}`], level: 'status' },
+    { type: 'note', pageUrl: BETA, source: 'agent', note: `確かめる ${link}` },
+    { type: 'tool', tool: 'open', args: S.maskArgs({ to: link }, { env: 'standard', keywords: settings.keywords, reveal: { url: true }, commercialHosts: settings.commercialHosts }), pageUrl: BETA }
+  ]);
+  const payload = build(rec);
+  assert.deepEqual(payload.privacy.reveal, ['url']);
+  assert.deepEqual(P.checkPayload(payload), []);
+  const added = payload.recording.steps.slice(-5);
+  for (const step of added) assert.ok(JSON.stringify(step).includes(link), JSON.stringify(step));
+  const { context } = P.checkedContextOf(payload);
+  const scan = { keywords: settings.keywords, hosts: [], commercialHosts: settings.commercialHosts };
+  assert.deepEqual(F.exitScan(payload, scan, context), []);
+  const made = F.checkedFormats(payload, scan);
+  assert.deepEqual(made.playwright.findings, []);
+  // The patterns outside the URL are not kept: url is not input or text, so a bare address there still stops.
+  const bare = clone(payload);
+  bare.recording.steps.at(-4).target.name = ['開く user@example.com'];
+  assert.ok(F.exitScan(bare, scan, context).some((f) => f.kinds.includes('email')));
+  // A commercial host's URL in such a place stops, as anywhere.
+  const prod = clone(payload);
+  prod.recording.steps.at(-3).notice = ['送りました https://shop.example.com/o'];
+  assert.ok(F.exitScan(prod, scan, context).some((f) => f.kinds.includes('commercial-host')));
+});
