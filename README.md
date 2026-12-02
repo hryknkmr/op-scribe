@@ -306,7 +306,7 @@ E2E の依存はロックファイルを置かずに `package.json` で版を固
 | `shared/sanitize.js` | プライバシーフィルタ（全コンテキスト共通）。入力欄の分類、型の付いた伏せ結果、パターン検出、URL の別名化、最終検査 |
 | `shared/record.js` | worker で届いた操作を記録のステップにする。環境（商用かどうか）の判定と再サニタイズ |
 | `shared/describe.js` | 手順化（自然言語・Gherkin）。伏せ字 `[[…]]` はここで描画する |
-| `shared/payload.js` | 送信データ（v3）の形の唯一の定義。組み立てと、出口・受信サーバの構造の検査 |
+| `shared/payload.js` | 送信データ（v6。v3〜v5 も検査できる）の形の唯一の定義。組み立てと、出口・受信サーバの構造の検査 |
 | `shared/playwright.js` | 記録を Playwright のテストの下書きにする（記録から機械的に作る） |
 | `shared/formats.js` | 読み手ごとの書式と Playwright の下書きの出口（構造の検査と、伏せ忘れの検査） |
 | `content/recorder.js` | ページ内で操作を拾う（ISOLATED world）。入力値はここで伏せる |
