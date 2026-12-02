@@ -213,9 +213,40 @@ test('a recording another panel starts and stops before this one draws still cle
   });
   await panel.start(site);
   await panel.stop();
-  await expect(ui.locator('#reveal-all')).toBeChecked();
+  // The start was told as one: the choice is gone before the panel reads anything.
+  await expect(ui.locator('#reveal-all')).not.toBeChecked();
   await ui.evaluate(() => { window.__held = false; });
   await site.reload(); // the panel draws again for its tab, and sees only the stopped recording
   await expect(ui.locator('#rec-state')).toHaveText('停止（記録あり）');
+  for (const id of ['reveal-all', 'reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text']) await expect(ui.locator(`#${id}`)).not.toBeChecked();
+});
+
+test('a recording another panel starts, stops and discards before this one draws still clears the choice', async ({ context, panel }) => {
+  const site = await context.newPage();
+  await site.goto('http://a.test/');
+  const ui = panel.page;
+  await ui.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'http://a.test/*' });
+    chrome.tabs.query = async () => [tab];
+  });
+  await panel.send('CLEAR');
+  await openSection(ui, 'rec-start');
+  await ui.locator('#reveal-all').check();
+  // This panel reads no recording until the other is gone: it sees none before and none after.
+  await ui.evaluate(() => {
+    const get = chrome.storage.session.get.bind(chrome.storage.session);
+    window.__held = true;
+    chrome.storage.session.get = async (key) => {
+      const got = await get(key);
+      return window.__held ? { ...got, opsRecording: undefined } : got;
+    };
+  });
+  await panel.start(site);
+  await panel.stop();
+  await panel.send('CLEAR');
+  await expect.poll(async () => await panel.recording()).toBeFalsy();
+  await ui.evaluate(() => { window.__held = false; });
+  await site.reload();
+  await expect(ui.locator('#rec-state')).toHaveText('停止中');
   for (const id of ['reveal-all', 'reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text']) await expect(ui.locator(`#${id}`)).not.toBeChecked();
 });

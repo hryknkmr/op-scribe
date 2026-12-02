@@ -1228,7 +1228,11 @@ ui.settingsForm.addEventListener('submit', (event) => {
 // ------------------------------------------------------------------ wiring
 
 chrome.runtime.onMessage.addListener((message) => {
-  if (message?.from === 'op-scribe/worker' && message.type === 'REC_CHANGED') refresh();
+  if (message?.from !== 'op-scribe/worker' || message.type !== 'REC_CHANGED') return;
+  // A recording started, in this panel or another: what the form held was for that start or one that did not
+  // happen here, and goes now, before any read of the recording (ADR 0007).
+  if (message.started === true) clearReveal();
+  refresh();
 });
 // Settings saved in another window's panel.
 chrome.storage.onChanged.addListener((changes, area) => {
