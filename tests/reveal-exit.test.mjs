@@ -129,6 +129,15 @@ test('the commercial-host check finds a commercial host anywhere, in any form, a
   for (const url of ['https://[2001:db8::1]/account', 'http://2130706433/', 'http://0x7f.1/', 'https://[2001:db8:0::2]:8443/x', 'http://intranet/a', '//user@intranet/a']) {
     assert.ok(kinds(F.exitScan(payloadOf([nav(url)]), ipScan, context)).includes('commercial-host'), url);
   }
+  // Any form the URL parser reads: backslashes, a special scheme without slashes, a word right after the host.
+  const notice = (text) => step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: [text] });
+  for (const text of ['http:\\\\2130706433\\x', 'http:\\\\intranet\\x', 'https:\\\\[2001:db8::1]\\x', 'http:2130706433/x',
+    'https:/\\127.0.0.1/a', '\\\\0x7f.0.0.1\\a', 'http://intranet。で落ちた', 'http://127.0.0.1:80/a', 'リンク intranet を開く',
+    'http:%5C%5C2130706433%5Cx']) {
+    assert.ok(kinds(F.exitScan(payloadOf([nav('https://site-1.invalid/a'), notice(text)]), ipScan, context)).includes('commercial-host'), text);
+  }
+  // A word that only contains a one-label host is no host.
+  assert.deepEqual(F.exitScan(payloadOf([nav('https://site-1.invalid/a'), notice('intranets と myintranet')]), ipScan, context), []);
   const literal = step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['[2001:db8::1] で落ちた'] });
   assert.ok(kinds(F.exitScan(payloadOf([nav('https://site-1.invalid/a'), literal]), ipScan, context)).includes('commercial-host'));
   assert.deepEqual(F.exitScan(payloadOf([nav('https://[2001:db8::9]/a')]), ipScan, context), []);

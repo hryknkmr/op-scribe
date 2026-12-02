@@ -29,8 +29,11 @@
   }
 
   // A host name anywhere in a text: labels of letters, digits and hyphens joined by dots.
-  // A URL with an authority (absolute or protocol-relative), up to where its authority ends.
-  const URL_SHAPED = /(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s<>"'‹›\/?#\\]+/giu;
+  // Where a URL with a host may start: a scheme, or two slashes or backslashes (protocol-relative). What
+  // follows is read by the URL parser itself, so every form it accepts is covered (backslashes, a special
+  // scheme without slashes, an IPv4 number), not a list of the forms (reviews of #99).
+  const URL_START = /[a-z][a-z0-9+.-]*:|[\\/]{2}/giu;
+  const BASE = 'https://base.invalid/';
   // An IPv6 literal in brackets, anywhere.
   const IPV6_LITERAL = /\[[0-9a-f:.]+\]/giu;
   const HOST_LIKE = /[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
@@ -69,14 +72,32 @@
     const findings = [];
     // A host as the URL parser makes it ([2001:db8::1], 127.0.0.1 from 2130706433), with or without its brackets.
     const commercial = (host) => S.hostAllowed(host, commercialHosts) || S.hostAllowed(host.replace(/^\[(.*)\]$/, '$1'), commercialHosts);
-    const urlHost = (m) => {
-      try { return S.parsedHost(new URL(m.startsWith('//') ? `https:${m}` : m).hostname); } catch { return null; }
+    // The hosts a text starting at a URL_START may name: what the URL parser reads (against a base, for a
+    // protocol-relative one), and the authority read by hand, whole and up to its first character that is in
+    // no host (a word written right after it): the parser alone would read "intranet。で" as another host.
+    const urlHosts = (from) => {
+      const hosts = [];
+      const rest = from.split(/[\s<>"'‹›]/u)[0];
+      try {
+        const host = new URL(rest, BASE).hostname;
+        if (host && host !== 'base.invalid') hosts.push(S.parsedHost(host));
+      } catch { /* no URL the parser reads */ }
+      const authority = rest.replace(/^[a-z][a-z0-9+.-]*:/iu, '').replace(/^[\\/]*/u, '').split(/[\\/?#]/u)[0];
+      const host = authority.slice(authority.lastIndexOf('@') + 1);
+      const bare = /^\[[^\]]*\]/u.exec(host)?.[0] ?? host.replace(/:\d*$/u, '');
+      hosts.push(S.parsedHost(bare));
+      const word = /^[\p{L}\p{N}.-]+/u.exec(bare)?.[0];
+      if (word) hosts.push(S.parsedHost(word));
+      return hosts.filter(Boolean);
     };
+    // A commercial host of one label (no dot) is looked for as a whole word anywhere too.
+    const labels = (commercialHosts || []).map((h) => String(h).trim().toLowerCase()).filter((h) => h && !h.includes('.') && !h.includes(':'));
     const check = (text, path) => {
       const hit = decodings(String(text)).some((v) => (v.match(HOST_LIKE) || []).some((token) => commercial(S.parsedHost(token)))
-        // Every URL-shaped string by its own host, which need not hold a dot (an IPv6 literal, an IPv4 number).
-        || (v.match(URL_SHAPED) || []).some((m) => { const host = urlHost(m); return host !== null && commercial(host); })
-        || (v.match(IPV6_LITERAL) || []).some((m) => commercial(S.parsedHost(m))));
+        // Every place a URL may start, by the hosts it may name, which need not hold a dot.
+        || [...v.matchAll(URL_START)].some((m) => urlHosts(v.slice(m.index)).some(commercial))
+        || (v.match(IPV6_LITERAL) || []).some((m) => commercial(S.parsedHost(m)))
+        || (labels.length && (v.toLowerCase().match(/[\p{L}\p{N}-]+/gu) || []).some((w) => labels.includes(w))));
       if (hit) findings.push({ path: path || '(root)', kinds: ['commercial-host'] });
     };
     const walk = (v, path) => {
