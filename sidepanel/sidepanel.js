@@ -9,7 +9,7 @@
 import { availability, rewrite, validate, adopt, promptLines, MAX_AI_STEPS } from './ai.js';
 
 const S = globalThis.OpScribeSanitize;
-const { LIMITS, TOTALS, nearLimit } = globalThis.OpScribeLimits;
+const { LIMITS, TOTALS, nearLimit, REVEAL_CATEGORIES } = globalThis.OpScribeLimits;
 const D = globalThis.OpScribeDescribe;
 const P = globalThis.OpScribePayload;
 const F = globalThis.OpScribeFormats;
@@ -40,6 +40,9 @@ const ui = {
   savePreviewed: el('save-previewed'),
   continueStart: el('continue-start'),
   scope: el('scope'),
+  reveal: Object.fromEntries(['url', 'input', 'secret', 'text'].map((k) => [k, el(`reveal-${k}`)])),
+  revealBanner: el('reveal-banner'),
+  revealBannerText: el('reveal-banner-text'),
   targetVersion: el('target-version'),
   notTested: el('not-tested'),
   recMeta: el('rec-meta'),
@@ -87,6 +90,8 @@ let activeTab = null;
 let recording = null;
 /** Who produced the Markdown currently in the textarea (it may have been edited since). */
 let generator = 'none';
+/** Whether the AI is working now; the button stays off meanwhile, and for a recording that keeps something. */
+let aiBusy = false;
 /**
  * The recording revision the Markdown was generated (or first hand-written)
  * from. When the steps change after that - a step deleted, more recorded - the
@@ -101,6 +106,12 @@ let previewedBasis = null;
 let previewedInputs = null;
 /** Where the previewed body goes, as shown in the preview: sending uses exactly this. */
 let previewedTarget = null;
+/** The findings of the preview: with the payload and the target, what decides whether it may be sent. */
+let previewedFindings = [];
+
+/** The one test of whether a previewed payload may be sent (ADR 0007): the button follows it, nothing else. */
+const sendable = (payload, findings, target) => Boolean(payload) && !keepsAsRecorded(payload)
+  && !findings.length && Boolean(endpointPattern(target?.endpoint));
 
 const STALE = '記録が変わったため（ステップの削除・追加）、この再現手順は出力できません。作り直すか、手順の欄を空にしてください';
 /**
@@ -199,6 +210,28 @@ async function refreshActiveTab() {
 
 // Why the last START or STOP failed; a plain status line would be rewritten by the next render.
 let startError = '';
+
+// ------------------------------------------------- values kept as recorded (ADR 0007)
+
+const REVEAL_LABELS = { url: 'URL', input: '入力した値', secret: '秘匿の欄の値', text: 'ページの文' };
+/** What a recording's own policy chose to keep as recorded, in the order of REVEAL_CATEGORIES. */
+const revealOf = (rec) => REVEAL_CATEGORIES.filter((k) => rec?.policy?.reveal?.[k] === true);
+/** Whether a payload keeps values as recorded (privacy.reveal, R1): such a payload is never sent. */
+const keepsAsRecorded = (payload) => Boolean(payload?.privacy && typeof payload.privacy === 'object' && Object.hasOwn(payload.privacy, 'reveal'));
+const keptNote = (payload) => (keepsAsRecorded(payload) ? '（伏せずに記録した値を含みます）' : '');
+const KEPT_UNSENDABLE = '伏せずに記録した値を含むため送信できません（保存とコピーだけ）';
+const parsed = (text) => {
+  try { return JSON.parse(text); } catch { return null; }
+};
+/**
+ * The context the renderers take for a recording that keeps something (limits.js): the one checkPayload makes
+ * from the payload built from it, never one from the recording itself. None for a recording that keeps nothing.
+ */
+function checkedOf(rec) {
+  if (!rec || !revealOf(rec).length) return { context: undefined, payload: null };
+  const payload = P.buildPayload(rec, { generator: 'none', markdown: '' }, environment());
+  return { context: P.checkedContextOf(payload).context, payload };
+}
 let stopError = '';
 
 function renderStatus() {
@@ -380,6 +413,16 @@ function render() {
   // Written at the start and at the stop (ADR 0005): each field only when it can still be sent.
   ui.scope.disabled = isRecording;
   ui.targetVersion.disabled = isRecording;
+  for (const box of Object.values(ui.reveal)) box.disabled = isRecording;
+  const kept = revealOf(rec);
+  ui.revealBanner.hidden = !kept.length;
+  ui.revealBannerText.textContent = kept.length
+    ? `この記録は次を伏せずに記録しています: ${kept.map((k) => REVEAL_LABELS[k]).join('・')}。送信できません（保存とコピーだけ）。オンデバイス AI も使いません。`
+    : '';
+  // No AI for such a recording, and no AI draft kept from before (ADR 0007).
+  ui.genAi.disabled = Boolean(kept.length) || aiBusy;
+  if (kept.length && generator === 'on-device-ai') discardAiDraft();
+  const { context } = checkedOf(rec);
   ui.notTested.disabled = !isRecording;
   const meta = [['対象と範囲', rec?.scope], ['対象のバージョン', rec?.targetVersion], ['やっていないこと', rec?.notTested]]
     .filter(([, runs]) => runs).map(([label, runs]) => `${label}: ${D.humanize(S.renderRuns(runs))}`);
@@ -402,7 +445,7 @@ function render() {
     const li = document.createElement('li');
     li.className = `step ${step.type}`;
     const text = document.createElement('span');
-    text.textContent = D.humanize(D.describeStep(step));
+    text.textContent = D.humanize(D.describeStep(step, context));
     if (step.source === 'agent') {
       const tag = document.createElement('span');
       tag.className = 'tag';
@@ -430,7 +473,7 @@ function render() {
   }
 
   renderFormats(rec);
-  ui.gherkin.value = rec ? D.toGherkin(rec) : '';
+  ui.gherkin.value = rec ? D.toGherkin(rec, { context }) : '';
   if (isStale(rec)) ui.genStatus.textContent = STALE;
 
   const redactions = Object.entries(rec?.redactions || {});
@@ -478,7 +521,9 @@ function startHere(previous) {
     }
     const scope = ui.scope.value;
     const targetVersion = ui.targetVersion.value;
-    const result = await send('START', { tabId: tab.id, url: tab.url, scope, targetVersion, expectedPrevious: previous?.id });
+    // What the tester chose to keep as recorded, for this recording only (ADR 0007): four booleans.
+    const reveal = Object.fromEntries(Object.entries(ui.reveal).map(([k, box]) => [k, box.checked === true]));
+    const result = await send('START', { tabId: tab.id, url: tab.url, scope, targetVersion, reveal, expectedPrevious: previous?.id });
     startError = result?.ok ? '' : START_REASONS[result?.error] || `記録を開始できません (${result?.error || 'unknown'})`;
     if (!result?.ok) {
       await refresh();
@@ -490,6 +535,7 @@ function startHere(previous) {
     endContinuation();
     ui.scope.value = '';
     ui.targetVersion.value = '';
+    for (const box of Object.values(ui.reveal)) box.checked = false;
     verdictDrafts.clear();
     ui.repro.value = '';
     generator = 'none';
@@ -645,6 +691,9 @@ ui.continueStart.addEventListener('click', () => {
   const texts = startedTexts?.id === from ? startedTexts : null;
   ui.scope.value = texts?.scope || '';
   ui.targetVersion.value = texts?.targetVersion || '';
+  // The continuation keeps what the recording it continues chose (ADR 0007): the tester sees it and may change it.
+  const chosen = revealOf(recording);
+  for (const [k, box] of Object.entries(ui.reveal)) box.checked = chosen.includes(k);
   ui.continueHint.textContent = `続きの記録の「対象と範囲」と「対象のバージョン」を確かめて、「記録開始」を押してください。あとでつなげられるよう、「対象と範囲」に前の記録の ID（${from}）を書き足すことをおすすめします`;
   ui.scope.closest('details').open = true;
   ui.scope.focus();
@@ -716,13 +765,26 @@ async function setRepro(rec, markdown, by) {
   await saveDraft();
 }
 
+/** The AI's draft is not kept for a recording that keeps something as recorded (ADR 0007). */
+function discardAiDraft() {
+  ui.repro.value = '';
+  generator = 'none';
+  basis = null;
+  ui.genStatus.textContent = '伏せずに記録した記録では AI の下書きを使わないため、捨てました';
+  chrome.storage.session.remove(DRAFT_KEY);
+}
+
 async function generateTemplate(reason = '') {
+  await loadSettings();
   const rec = await loadRecording();
   if (!rec?.steps?.length) {
     ui.genStatus.textContent = 'まだ操作が記録されていません';
     return;
   }
-  await setRepro(rec, D.toMarkdown(D.buildReproduction(rec)), 'template');
+  // A recording that keeps something: from the payload's recording, with its checked context, so the exit
+  // finds it is what the recording makes (ADR 0007).
+  const { context, payload } = checkedOf(rec);
+  await setRepro(rec, D.toMarkdown(D.buildReproduction(payload ? payload.recording : rec, context)), 'template');
   ui.genStatus.textContent = reason ? `テンプレートで生成しました（${reason}）` : 'テンプレートで生成しました';
 }
 
@@ -732,11 +794,16 @@ async function generateAi() {
     ui.genStatus.textContent = 'まだ操作が記録されていません';
     return;
   }
+  if (revealOf(rec).length) {
+    await generateTemplate('伏せずに記録した記録では AI を使いません');
+    return;
+  }
   const base = D.buildReproduction(rec);
   if (base.steps.length > MAX_AI_STEPS) {
     await generateTemplate(`${MAX_AI_STEPS} ステップを超えるため AI は使いません`);
     return;
   }
+  aiBusy = true;
   ui.genAi.disabled = true;
   try {
     // What the page showed and the findings are not given to the model; only that a step ends what may be
@@ -751,12 +818,18 @@ async function generateAi() {
       return;
     }
     const merged = adopt(base, output);
+    // The tester may have started a recording that keeps something while the model worked.
+    if (revealOf(await loadRecording()).length) {
+      await generateTemplate('伏せずに記録した記録では AI を使いません');
+      return;
+    }
     await setRepro(rec, D.toMarkdown(merged), 'on-device-ai');
     ui.genStatus.textContent = 'オンデバイス AI で整理しました。内容を確認してください。';
   } catch (error) {
     await generateTemplate(`AI を使えません: ${error.message}`);
   } finally {
-    ui.genAi.disabled = false;
+    aiBusy = false;
+    ui.genAi.disabled = Boolean(revealOf(recording).length);
   }
 }
 
@@ -819,10 +892,11 @@ async function openPreview() {
   }
   const target = endpointPattern(settings.endpoint);
   previewedTarget = { endpoint: settings.endpoint, authHeader: settings.authHeader };
-  ui.sendTarget.textContent = target
+  previewedFindings = prepared.findings;
+  ui.sendTarget.textContent = keepsAsRecorded(prepared.payload) ? KEPT_UNSENDABLE : target
     ? `送信先: ${settings.endpoint}${settings.authHeader ? '（Authorization ヘッダ付き。ヘッダはプレビューに含みません）' : ''}`
     : '送信先が未設定です（「プライバシーと送信先」で設定）';
-  ui.send.disabled = Boolean(prepared.findings.length) || !target;
+  ui.send.disabled = !sendable(prepared.payload, prepared.findings, previewedTarget);
   ui.savePreviewed.disabled = Boolean(prepared.findings.length);
   ui.continueStart.hidden = true;
   ui.sendStatus.textContent = '';
@@ -864,15 +938,22 @@ ui.savePreviewed.addEventListener('click', async () => {
   // The extension cannot tell whether the file was saved: the tester checks before going on.
   const continuing = continueFrom === rec.id && rec.state !== 'recording';
   ui.continueStart.hidden = !continuing;
+  const note = keptNote(parsed(body));
   ui.sendStatus.textContent = continuing
-    ? `${link.download} を保存しました。ファイルを確かめてから「続きを始める」を押してください`
-    : `${link.download} を保存しました`;
+    ? `${link.download} を保存しました${note}。ファイルを確かめてから「続きを始める」を押してください`
+    : `${link.download} を保存しました${note}`;
 });
 
 ui.send.addEventListener('click', () => {
   const target = previewedTarget;
   const pattern = target && endpointPattern(target.endpoint);
   if (!pattern || !previewed) return;
+  // 1 of 3 (ADR 0007): a payload that keeps values as recorded is never sent; nothing is asked for it either.
+  if (keepsAsRecorded(parsed(previewed))) {
+    ui.sendStatus.textContent = KEPT_UNSENDABLE;
+    ui.send.disabled = true;
+    return;
+  }
   const granted = chrome.permissions.request({ origins: [pattern] });
   const body = previewed;
   const inputs = previewedInputs;
@@ -896,6 +977,11 @@ ui.send.addEventListener('click', () => {
         ui.sendStatus.textContent = 'プレビューの後に記録が変わりました。もう一度プレビューしてください';
         return;
       }
+      // 2 of 3: the recording read again, and the payload it built, keep nothing as recorded.
+      if (revealOf(rec).length || keepsAsRecorded(parsed(body))) {
+        ui.sendStatus.textContent = KEPT_UNSENDABLE;
+        return;
+      }
       // The destination shown in the preview, or nothing: settings changed in another window are not used silently.
       if (settings.endpoint !== target.endpoint || settings.authHeader !== target.authHeader) {
         ui.sendStatus.textContent = 'プレビューの後に送信先の設定が変わりました。もう一度プレビューしてください';
@@ -908,6 +994,11 @@ ui.send.addEventListener('click', () => {
       }
       const headers = { 'Content-Type': 'application/json' };
       if (target.authHeader) headers.Authorization = target.authHeader;
+      // 3 of 3: the exact bytes about to leave.
+      if (keepsAsRecorded(parsed(body))) {
+        ui.sendStatus.textContent = KEPT_UNSENDABLE;
+        return;
+      }
       const response = await fetch(target.endpoint, {
         method: 'POST',
         headers,
@@ -924,7 +1015,8 @@ ui.send.addEventListener('click', () => {
     } catch (error) {
       ui.sendStatus.textContent = `送信できませんでした: ${error.message}`;
     } finally {
-      ui.send.disabled = false;
+      // From the one test, never pressable again just because the send ended (ADR 0007).
+      ui.send.disabled = !sendable(parsed(previewed), previewedFindings, previewedTarget);
     }
   })();
 });
@@ -946,7 +1038,7 @@ async function copyFromPayload(label, pick) {
     return;
   }
   await navigator.clipboard.writeText(text);
-  ui.outputStatus.textContent = `${label} をコピーしました`;
+  ui.outputStatus.textContent = `${label} をコピーしました${keptNote(prepared.payload)}`;
 }
 
 ui.copyMd.addEventListener('click', () => copyFromPayload('Markdown', (p) => p.reproduction.markdown));
@@ -997,7 +1089,7 @@ async function formatNow(which) {
   const { out, missing, name } = FORMATS[which];
   if (!out) return { error: missing };
   if (out.findings.length) return { error: blockedMessage(out.findings) };
-  return { rec, text: out.text, name: name || `${rec.id}-${out.ref}.md` };
+  return { rec, payload, text: out.text, name: name || `${rec.id}-${out.ref}.md` };
 }
 
 async function copyFormat(which, label) {
@@ -1007,7 +1099,7 @@ async function copyFormat(which, label) {
     return;
   }
   await navigator.clipboard.writeText(made.text);
-  ui.outputStatus.textContent = `${label}をコピーしました`;
+  ui.outputStatus.textContent = `${label}をコピーしました${keptNote(made.payload)}`;
 }
 
 async function saveFormat(which) {
@@ -1021,7 +1113,7 @@ async function saveFormat(which) {
   link.download = made.name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  ui.outputStatus.textContent = `${link.download} を保存しました`;
+  ui.outputStatus.textContent = `${link.download} を保存しました${keptNote(made.payload)}`;
 }
 
 ui.copyTicket.addEventListener('click', () => copyFormat('ticket', 'バグチケット'));
@@ -1048,7 +1140,7 @@ ui.download.addEventListener('click', async () => {
   link.download = `${prepared.rec.id}.opscribe.json`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  ui.outputStatus.textContent = `${link.download} を保存しました`;
+  ui.outputStatus.textContent = `${link.download} を保存しました${keptNote(prepared.payload)}`;
 });
 
 // ---------------------------------------------------------------- settings

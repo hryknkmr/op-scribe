@@ -140,3 +140,18 @@ test('only a Host of localhost, 127.0.0.1 or [::1] is answered, and nothing is w
     assert.equal(res.status, 201, `${host} ${JSON.stringify(res.body)}`);
   }
 });
+
+test('a payload that keeps values as recorded is refused before anything in it is used (ADR 0007, R1)', async () => {
+  // A payload the check would accept: the receiver refuses it all the same, for the field alone.
+  const kept = good();
+  kept.recording.id = 'rec-recv-kept';
+  kept.privacy.reveal = ['text'];
+  kept.reproduction.gherkin = D.toGherkin(kept.recording);
+  for (const body of [kept, { ...kept, schema: 'op-scribe.recording/v5' }, { ...kept, recording: 'not even a recording' }]) {
+    const res = await post(body);
+    assert.equal(res.status, 422, JSON.stringify(body).slice(0, 80));
+    assert.deepEqual(res.body, { error: 'values kept as recorded' });
+  }
+  assert.ok(!existsSync(join(dir, 'recordings', 'rec-recv-kept.json')));
+  assert.equal(server.exitCode, null);
+});

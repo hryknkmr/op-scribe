@@ -194,7 +194,7 @@ function previousRefusal(previous, expectedPrevious) {
   return '';
 }
 
-async function start({ tabId, url, scope, targetVersion, expectedPrevious }) {
+async function start({ tabId, url, scope, targetVersion, expectedPrevious, reveal }) {
   const pattern = originPattern(url);
   // Outside mutate, so this is the reply itself, not a { reply } for mutate to unwrap.
   if (!(await chrome.permissions.contains({ origins: [pattern] }))) {
@@ -225,7 +225,8 @@ async function start({ tabId, url, scope, targetVersion, expectedPrevious }) {
       // Set by the recorder's own HELLO: a finished injection does not show it is listening.
       attached: false,
       // Host lists are fixed for the whole recording; keywords apply as soon as they are added.
-      policy: policyOf(settings),
+      // What the tester chose to keep as recorded, made again as four booleans; fixed too (ADR 0007).
+      policy: policyOf(settings, reveal),
       aliases: {},
       grantedPatterns: [pattern],
       redactions: {},

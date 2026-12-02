@@ -19,17 +19,20 @@
 
   const D = root.OpScribeDescribe || require('./describe.js');
   // Limits are shared with the masking; the judgment is not (see above).
-  const { LIMITS, TOTALS, cut, STEP_RULES, REDACTION_KINDS, typedAllowed, claimContextMaker, HIDDEN_CHARS, RUN_KINDS, URL_MARKERS, SCHEME, renderRuns } = root.OpScribeLimits || require('./limits.js');
+  const { LIMITS, TOTALS, cut, STEP_RULES, REDACTION_KINDS, typedAllowed, claimContextMaker, HIDDEN_CHARS, RUN_KINDS, URL_MARKERS, SCHEME, renderRuns, REVEAL_CATEGORIES } = root.OpScribeLimits || require('./limits.js');
 
   // v3: every text the masking keeps is runs, not a string with placeholders in it (#28).
   // v4: the tester's verdicts and the recording's own texts (ADR 0005).
   // v5: the tab each step happened in, by the order the tabs joined (#40).
+  // v6: what the tester chose to keep as recorded, privacy.reveal (ADR 0007).
   // All are accepted; the fields a version added say so with since, and an older
-  // version's shape is SHAPE without them (shapeFor).
-  const SCHEMAS = Object.freeze(['op-scribe.recording/v3', 'op-scribe.recording/v4', 'op-scribe.recording/v5']);
+  // version's shape is SHAPE without them (shapeFor): a v3-v5 payload with privacy.reveal is refused.
+  const SCHEMAS = Object.freeze(['op-scribe.recording/v3', 'op-scribe.recording/v4', 'op-scribe.recording/v5', 'op-scribe.recording/v6']);
   const SCHEMA = SCHEMAS[SCHEMAS.length - 1];
   const versionOf = (schema) => Number(/\/v(\d+)$/.exec(schema)?.[1]);
   const POLICY = 'commercial-strict/1';
+  // One of the two makers of a checked context (limits.js): from a payload's privacy.reveal only.
+  const makeContext = claimContextMaker('payload');
 
   // ------------------------------------------------------------------- shape
 
@@ -100,6 +103,7 @@
   // A field the payload has had since v4 (ADR 0005), or since v5 (#40).
   const v4 = (node) => ({ ...node, since: 4 });
   const v5 = (node) => ({ ...node, since: 5 });
+  const v6 = (node) => ({ ...node, since: 6 });
   const REF = /^E-[0-9a-z]{6}$/;
 
   const TARGET = {
@@ -154,7 +158,9 @@
           policy: { type: 'const', row: 'M1', value: POLICY },
           coverage: { type: 'enum', row: 'M1', values: ['commercial', 'standard', 'mixed', 'none'] },
           hostsAliased: { type: 'int', row: 'M1', min: 0, max: LIMITS.aliases },
-          redactions: { type: 'map', row: 'M1', keys: REDACTION_KINDS, of: { type: 'int', row: 'M1', min: 0, max: LIMITS.redactionCount } }
+          redactions: { type: 'map', row: 'M1', keys: REDACTION_KINDS, of: { type: 'int', row: 'M1', min: 0, max: LIMITS.redactionCount } },
+          // What the tester chose to keep as recorded, in the order of REVEAL_CATEGORIES; no field when nothing (ADR 0007).
+          reveal: v6(opt({ type: 'array', row: 'R1', max: REVEAL_CATEGORIES.length, of: { type: 'enum', row: 'R1', values: REVEAL_CATEGORIES } }))
         }
       },
       recording: {
@@ -249,6 +255,8 @@
    * the same payload again before it is sent (ADR 0005); now when not given.
    */
   function buildPayload(rec, reproduction, environment, sentAt) {
+    // What the recording's own policy chose, as the list the payload carries (ADR 0007).
+    const reveal = REVEAL_CATEGORIES.filter((k) => rec.policy?.reveal?.[k] === true);
     const recording = {
       id: rec.id,
       startedAt: new Date(rec.startedAt).toISOString(),
@@ -273,13 +281,15 @@
         policy: POLICY,
         coverage: D.coverageOf(recording.steps),
         hostsAliased: Object.keys(rec.aliases || {}).length,
-        redactions: { ...(rec.redactions || {}) }
+        redactions: { ...(rec.redactions || {}) },
+        ...(reveal.length && { reveal })
       },
       recording,
       reproduction: {
         generator: reproduction?.generator || 'none',
         markdown: reproduction?.markdown || '',
-        gherkin: D.toGherkin(recording)
+        // With the context checkPayload makes again from the same list, so the two Gherkins are one.
+        gherkin: D.toGherkin(recording, { context: makeContext(revealObject(reveal)) })
       },
       sentAt: sentAt || new Date().toISOString()
     };
@@ -290,19 +300,29 @@
   const TREATMENTS = new Set(['kept', 'length', 'redacted']);
   const FIELDS = new Set(['secret', 'pii', 'choice', 'search', 'text', 'file', 'arg']);
   const KEPT_MAX = Object.fromEntries(Object.entries(LIMITS.kept).map(([f, n]) => [f, cut(n)]));
+  // A secret or personal value kept as recorded (ADR 0007) has its own limits.
+  const KEPT_LIMIT = { ...LIMITS.kept, ...LIMITS.revealedKept };
+  const REVEALED_MAX = Object.fromEntries(Object.entries(KEPT_LIMIT).map(([f, n]) => [f, cut(n)]));
+  /** The payload's privacy.reveal as four booleans; nothing for a version without it. */
+  const revealObject = (list) => Object.fromEntries(REVEAL_CATEGORIES.map((k) => [k, Array.isArray(list) && list.includes(k)]));
+  const NOTHING = Object.freeze(revealObject([]));
   const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const hasOnly = (obj, keys) => Object.keys(obj).every((k) => keys.includes(k));
 
-  /** Row E2: the treatment a typed value may have, given its field and environment. */
-  function checkTyped(v, env, path, problems) {
+  /**
+   * Row E2: the treatment a typed value may have, given its field and environment, and (R1) what the
+   * payload's privacy.reveal chose: a secret or personal value kept, any number kept, only in a standard step.
+   */
+  function checkTyped(v, env, path, problems, reveal = NOTHING) {
     const bad = (problem) => problems.push({ path, problem });
     if (!isObject(v) || !TREATMENTS.has(v.treatment) || !FIELDS.has(v.field)) return bad('not a typed value');
     // Only the typed values that may exist (TYPED_SCHEMA): a field and kind the masking never makes is refused.
-    if (!typedAllowed(v.treatment, v.field, v.kind)) return bad(v.treatment === 'kept' ? `${v.field} kept` : 'bad kind');
+    if (!typedAllowed(v.treatment, v.field, v.kind, { env, reveal })) return bad(v.treatment === 'kept' ? `${v.field} kept` : 'bad kind');
     if (v.treatment === 'kept') {
       if (!hasOnly(v, ['treatment', 'field', 'text', 'number'])) return bad('unknown field');
       if (v.field === 'arg' && typeof v.number === 'number' && v.text === undefined) {
-        if (!Number.isFinite(v.number) || Math.abs(v.number) >= LIMITS.keptNumber) return bad('number outside the kept range');
+        if (!Number.isFinite(v.number)) return bad('number outside the kept range');
+        if (Math.abs(v.number) >= LIMITS.keptNumber && !(env === 'standard' && reveal.input)) return bad('number outside the kept range');
         if (env === 'commercial') return bad('commercial number kept');
         return undefined;
       }
@@ -312,7 +332,7 @@
       if (!v.text.length) return env === 'commercial' && (v.field === 'text' || v.field === 'arg') ? bad('commercial free text kept') : undefined;
       if (env === 'commercial' && (v.field === 'text' || v.field === 'arg')) return bad('commercial free text kept');
       const text = renderRuns(v.text);
-      if ([...text].length > KEPT_MAX[v.field] || overCut(text, LIMITS.kept[v.field])) return bad('too long');
+      if ([...text].length > REVEALED_MAX[v.field] || overCut(text, KEPT_LIMIT[v.field])) return bad('too long');
       return undefined;
     }
     if (v.treatment === 'length') {
@@ -340,10 +360,10 @@
     return (depth > 0 ? 1 : 0) + Object.values(node).reduce((n, child) => n + countValues(child, depth + 1), 0);
   }
 
-  function checkArgs(node, env, path, problems, depth = 0) {
+  function checkArgs(node, env, path, problems, depth = 0, reveal = NOTHING) {
     if (node === null || typeof node === 'boolean') return;
     if (isObject(node) && typeof node.treatment === 'string') {
-      checkTyped(node, env, path, problems);
+      checkTyped(node, env, path, problems, reveal);
       if (node.field !== 'arg') problems.push({ path, problem: 'not an argument value' });
       return;
     }
@@ -353,7 +373,7 @@
     }
     if (Array.isArray(node)) {
       if (node.length > LIMITS.argItems) problems.push({ path, problem: 'too many items' });
-      node.forEach((v, i) => checkArgs(v, env, `${path}[${i}]`, problems, depth + 1));
+      node.forEach((v, i) => checkArgs(v, env, `${path}[${i}]`, problems, depth + 1, reveal));
       return;
     }
     if (isObject(node)) {
@@ -363,7 +383,7 @@
         if ([...k].length > cut(LIMITS.argKey) || (overCut(k, LIMITS.argKey) && !/-(?:[2-9]|[1-9]\d+)$/.test(k))) problems.push({ path, problem: 'key too long' });
         // A key is rendered into the Gherkin: no "[[" there but the masking's own (K1).
         if (k.includes('[[')) problems.push({ path, problem: 'placeholder in a key' });
-        checkArgs(v, env, `${path}.${k}`, problems, depth + 1);
+        checkArgs(v, env, `${path}.${k}`, problems, depth + 1, reveal);
       }
       return;
     }
@@ -477,7 +497,14 @@
    * commercial step every query value is masked and there is no fragment (the
    * interim rule until ③).
    */
-  function checkUrl(value, env, path, problems, { none = false } = {}) {
+  function checkUrl(value, env, path, problems, { none = false, revealUrl = false } = {}) {
+    // url chosen (R1): a URL of a standard step may be the one the masking keeps as recorded instead.
+    if (revealUrl && env === 'standard') {
+      const strict = [];
+      checkUrl(value, env, path, strict, { none });
+      if (strict.length && revealedUrlProblem(value)) problems.push(...strict);
+      return;
+    }
     const bad = (problem) => problems.push({ path, problem });
     if (value.length === 1 && value[0]?.redacted === 'url') {
       // The no-URL marker is a start URL only, never a URL a step holds (review R30).
@@ -509,6 +536,22 @@
     // standard (rows U7, U8): only the allowed forms; the key names are the worker's job (E2).
     for (const [, v] of url.searchParams) if (v && v !== '[[v]]' && !SAFE_VALUE.test(v)) return bad('query value not in an allowed form');
     if (url.hash && !SPA_ROUTE.test(url.hash)) return bad('fragment is not an SPA route');
+  }
+
+  /**
+   * Row R1: a URL kept as recorded (revealedUrl in sanitize.js): an http(s) URL without user:pass@, whose
+   * only masked parts are keywords ([[masked]]) anywhere in it - the page's own brackets are encoded, so
+   * every bracket but an IPv6 host's is one. Its query and fragment are as the page had them. The host is
+   * the page's (or an alias); whether it is a commercial host only the exit can tell (ADR 0007). '' when it is.
+   */
+  function revealedUrlProblem(value) {
+    if (!value.length || value.some((p) => typeof p !== 'string' && p?.redacted !== 'masked')) return 'masked part out of place';
+    let url;
+    try { url = new URL(renderRuns(value)); } catch { return 'not a URL'; }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'not http(s)';
+    if (url.username || url.password) return 'credentials in URL';
+    const rest = renderRuns(value).replace(/^https?:\/\/\[[0-9A-Fa-f:.]+\]/i, '').split('[[masked]]').join('');
+    return /[[\]]/.test(rest) ? 'bracket outside a placeholder' : '';
   }
 
   /** Row W6: the site of a WebMCP tool list is an http(s) origin, as the URL parser writes it, with nothing masked. */
@@ -564,6 +607,15 @@
     const version = versionOf(payload.schema);
     checkNode(shapeFor(version), payload, '', problems);
     if (problems.length) return problems;
+    // Row R1 (ADR 0007): what was chosen, each once, in the order of REVEAL_CATEGORIES; never with the AI's draft.
+    const list = payload.privacy.reveal;
+    if (list !== undefined) {
+      if (!list.length) problems.push({ path: 'privacy.reveal', problem: 'empty' });
+      else if (list.join() !== REVEAL_CATEGORIES.filter((k) => list.includes(k)).join()) problems.push({ path: 'privacy.reveal', problem: 'not each once in order' });
+      if (payload.reproduction.generator === 'on-device-ai') problems.push({ path: 'reproduction.generator', problem: 'on-device AI with values kept as recorded' });
+      if (problems.length) return problems;
+    }
+    const reveal = revealObject(list);
 
     const steps = payload.recording.steps;
     // The start URL is one of the steps' URLs, or [[url:none]]; it is judged by that step's environment.
@@ -573,7 +625,7 @@
     else if (start !== renderRuns(D.startUrlOf(payload.recording))) problems.push({ path: 'recording.startUrl', problem: 'not the first URL of the steps' });
     // [[url:none]] means no step has a URL: with one, the start is that URL (startUrlOf; review R30).
     if (start === '[[url:none]]' && steps.some((s) => s.url !== undefined)) problems.push({ path: 'recording.startUrl', problem: 'no URL while a step has one' });
-    checkUrl(payload.recording.startUrl, startStep?.env, 'recording.startUrl', problems, { none: true });
+    checkUrl(payload.recording.startUrl, startStep?.env, 'recording.startUrl', problems, { none: true, revealUrl: reveal.url });
     payload.recording.webmcpTools.forEach((w, i) => checkSite(w.site, `recording.webmcpTools[${i}].site`, problems));
     steps.forEach((step, i) => {
       const path = `recording.steps[${i}]`;
@@ -582,12 +634,12 @@
       // Written in the side panel, a note happened in no tab (T9, #40).
       if (D.isPanelNote(step) && step.tab !== undefined) problems.push({ path: `${path}.tab`, problem: 'panel note in a tab' });
       checkStepKind(step, path, problems);
-      if (step.url !== undefined) checkUrl(step.url, step.env, `${path}.url`, problems);
-      if (step.target?.href !== undefined) checkUrl(step.target.href, step.env, `${path}.target.href`, problems);
-      if (step.value !== undefined) checkTyped(step.value, step.env, `${path}.value`, problems);
+      if (step.url !== undefined) checkUrl(step.url, step.env, `${path}.url`, problems, { revealUrl: reveal.url });
+      if (step.target?.href !== undefined) checkUrl(step.target.href, step.env, `${path}.target.href`, problems, { revealUrl: reveal.url });
+      if (step.value !== undefined) checkTyped(step.value, step.env, `${path}.value`, problems, reveal);
       if (step.value?.field === 'arg') problems.push({ path: `${path}.value`, problem: 'argument value outside args' });
       if (step.args !== undefined) {
-        checkArgs(step.args, step.env, `${path}.args`, problems);
+        checkArgs(step.args, step.env, `${path}.args`, problems, 0, reveal);
         if (countValues(step.args) > LIMITS.argLeaves) problems.push({ path: `${path}.args`, problem: 'too many values' });
       }
     });
@@ -599,7 +651,7 @@
     if (payload.privacy.coverage !== D.coverageOf(steps)) {
       problems.push({ path: 'privacy.coverage', problem: 'does not match the steps' });
     }
-    if (payload.reproduction.gherkin !== D.toGherkin(payload.recording)) {
+    if (payload.reproduction.gherkin !== D.toGherkin(payload.recording, { context: makeContext(reveal) })) {
       problems.push({ path: 'reproduction.gherkin', problem: 'not rebuilt from the recording' });
     }
     return problems;
@@ -661,14 +713,12 @@
 
   /**
    * The payload checked, and the context the renderers take for it (ADR 0007): { problems } when it
-   * fails checkPayload, else { problems: [], context }. The context comes from the checked payload
-   * only. No version up to v5 has privacy.reveal, so it reveals nothing: the renderers treat its
-   * values as they always did.
+   * fails checkPayload, else { problems: [], context }. The context comes from the checked payload's
+   * privacy.reveal only (v6); a version up to v5 has none, so it reveals nothing.
    */
-  const makeContext = claimContextMaker('payload');
   function checkedContextOf(payload) {
     const problems = checkPayload(payload);
-    return problems.length ? { problems } : { problems, context: makeContext({}) };
+    return problems.length ? { problems } : { problems, context: makeContext(revealObject(payload.privacy.reveal)) };
   }
 
   const api = { SCHEMA, SCHEMAS, SHAPE, shapeFor, shapeRows, buildPayload, checkPayload, checkedContextOf, checkCanonical };
