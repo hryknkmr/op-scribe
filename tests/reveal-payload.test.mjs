@@ -138,3 +138,18 @@ test('a commercial host keeps nothing in the payload either, and the exit stops 
   const scan = { keywords: [], hosts: [], commercialHosts: settings.commercialHosts };
   assert.ok(F.exitScan(forged, scan, P.checkedContextOf(forged).context ?? context).some((f) => f.kinds.includes('commercial-host')));
 });
+
+test('with url chosen, a URL whose own host is commercial stays in the masked form, which checkPayload must accept', () => {
+  const link = { type: 'click', pageUrl: BETA, target: { role: 'link', tag: 'a', name: 'x', href: 'https://shop.example.com/o/12345678?mail=a' } };
+  const payload = build(recordingWith({ url: true }, [link]));
+  const href = payload.recording.steps.at(-1).target.href;
+  assert.equal(payload.recording.steps.at(-1).env, 'standard');
+  // Masked as before: an alias host, the id and the query value - none of it a value kept as recorded.
+  assert.deepEqual(href, ['https://site-1.invalid/o/', { redacted: 'id' }, '?mail=', { redacted: 'v' }]);
+  assert.deepEqual(P.checkPayload(payload), []);
+  // The payload holds no list of commercial hosts, so the check cannot tell this from a revealed one: both are accepted,
+  // and a masked part never holds a value. What is neither form is still refused.
+  const bad = clone(payload);
+  bad.recording.steps.at(-1).target.href = ['https://site-1.invalid/o', { redacted: 'id' }, 'x'];
+  assert.ok(problems(bad).some((p) => p.startsWith(`recording.steps[${payload.recording.steps.length - 1}].target.href`)));
+});

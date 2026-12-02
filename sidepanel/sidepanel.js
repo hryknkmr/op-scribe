@@ -535,7 +535,7 @@ function startHere(previous) {
     endContinuation();
     ui.scope.value = '';
     ui.targetVersion.value = '';
-    for (const box of Object.values(ui.reveal)) box.checked = false;
+    clearReveal();
     verdictDrafts.clear();
     ui.repro.value = '';
     generator = 'none';
@@ -576,7 +576,14 @@ let startedTexts = null;
 /** The recording being saved so that a new one continues it; null when none is. */
 let continueFrom = null;
 
+/** What was chosen is for one recording only (ADR 0007): never carried to the next by the form. */
+function clearReveal() {
+  for (const box of Object.values(ui.reveal)) box.checked = false;
+}
+
 function endContinuation() {
+  // The choices the continuation filled in go with it, whether it started, was cancelled or was cleared.
+  if (continueFrom) clearReveal();
   continueFrom = null;
   ui.draftsConfirm.hidden = true;
   ui.continueStart.hidden = true;
@@ -728,6 +735,7 @@ ui.stop.addEventListener('click', () => stopShown());
 ui.clear.addEventListener('click', async () => {
   if (!confirm('記録を破棄します。元に戻せません。')) return;
   await send('CLEAR');
+  clearReveal();
   verdictDrafts.clear();
   ui.repro.value = '';
   basis = null;

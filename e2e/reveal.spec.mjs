@@ -83,6 +83,32 @@ test('the values chosen at the start are kept as recorded, and the recording is 
   await expect(ui.locator('#send-status')).toContainText('送信できません');
   await expect(ui.locator('#send')).toBeDisabled();
   expect(sent).toHaveLength(0);
+
+  // The continuation fills in what this recording chose; cleared with the recording, the choice goes too.
+  await ui.evaluate(() => {
+    const get = chrome.storage.session.get.bind(chrome.storage.session);
+    chrome.storage.session.get = async (key) => {
+      const got = await get(key);
+      return got.opsRecording ? { ...got, opsRecording: { ...got.opsRecording, trimmed: 'other' } } : got;
+    };
+  });
+  await ui.locator('#preview-dialog').evaluate((dialog) => dialog.close());
+  await site.reload(); // the panel draws again for its tab
+  await openSection(ui, 'limit-warning');
+  await expect(ui.locator('#continue-new')).toBeVisible();
+  await ui.locator('#continue-new').click();
+  await expect(ui.locator('#preview-dialog')).toBeVisible();
+  const saved = ui.waitForEvent('download');
+  await ui.locator('#save-previewed').click();
+  await saved;
+  await ui.locator('#continue-start').click();
+  await expect(ui.locator('#reveal-url')).toBeChecked();
+  await expect(ui.locator('#reveal-input')).toBeChecked();
+  await expect(ui.locator('#reveal-secret')).not.toBeChecked();
+  ui.once('dialog', (dialog) => dialog.accept());
+  await ui.locator('#rec-clear').click();
+  await expect.poll(async () => await panel.recording()).toBeFalsy();
+  for (const id of ['reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text']) await expect(ui.locator(`#${id}`)).not.toBeChecked();
 });
 
 test('a recording that keeps nothing is sent as before, as v6 without privacy.reveal', async ({ context, panel }) => {

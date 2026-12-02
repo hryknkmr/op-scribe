@@ -1,5 +1,5 @@
 /**
- * op-scribe - the one definition of the payload (op-scribe.recording/v5; v3 and v4 still accepted).
+ * op-scribe - the one definition of the payload (op-scribe.recording/v6; v3 to v5 still accepted).
  *
  * SHAPE lists every field that may leave the browser, with its type and the
  * row of docs/adr/0003 that decides its treatment. buildPayload copies only
