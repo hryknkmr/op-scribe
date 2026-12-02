@@ -136,6 +136,15 @@ test('the commercial-host check finds a commercial host anywhere, in any form, a
     'http:%5C%5C2130706433%5Cx']) {
     assert.ok(kinds(F.exitScan(payloadOf([nav('https://site-1.invalid/a'), notice(text)]), ipScan, context)).includes('commercial-host'), text);
   }
+  // A host in free text in the form the URL parser writes it: an IDN of one label as punycode, an IPv6 address
+  // without brackets, in another spelling, or right before other words.
+  const idnScan = { ...scan, commercialHosts: ['例え', '2001:db8:0::2', '[2001:db8::3]'] };
+  for (const text of ['xn--r8jz45g で落ちた', 'XN--R8JZ45G', '例え', '2001:db8::2', '2001:DB8:0:0::2 を見た', '2001:db8::2で落ちた',
+    '2001:db8::3', 'host 2001:db8::2:8443', 'shop.example.com.', 'ホストはshop.example.comです']) {
+    const found = kinds(F.exitScan(payloadOf([nav('https://site-1.invalid/a'), notice(text)]), { ...idnScan, commercialHosts: [...idnScan.commercialHosts, 'shop.example.com'] }, context));
+    assert.ok(found.includes('commercial-host'), text);
+  }
+  assert.deepEqual(F.exitScan(payloadOf([nav('https://site-1.invalid/a'), notice('例えば 2001:db8::9 と 12:30')]), idnScan, context), []);
   // A word that only contains a one-label host is no host.
   assert.deepEqual(F.exitScan(payloadOf([nav('https://site-1.invalid/a'), notice('intranets と myintranet')]), ipScan, context), []);
   const literal = step({ type: 'notice', source: 'agent', url: ALIAS, level: 'info', notice: ['[2001:db8::1] で落ちた'] });
