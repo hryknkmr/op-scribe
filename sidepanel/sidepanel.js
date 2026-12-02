@@ -416,6 +416,9 @@ function render() {
   ui.targetVersion.disabled = isRecording;
   for (const box of Object.values(ui.reveal)) box.disabled = isRecording;
   ui.revealAll.disabled = isRecording;
+  // A recording is under way, whichever panel started it: what this form held was for a start that did not
+  // happen here, and is never carried to the next one (ADR 0007).
+  if (isRecording) clearReveal();
   syncRevealAll();
   const kept = revealOf(rec);
   ui.revealBanner.hidden = !kept.length;

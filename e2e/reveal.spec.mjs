@@ -173,3 +173,20 @@ test('the "all four" box sets the four boxes, and the start sends only what they
   await expect(all).toBeDisabled();
   await expect(ui.locator('#reveal-banner-text')).toContainText('URL');
 });
+
+test('a choice left in the form is cleared when a recording starts elsewhere, and never reaches the next start', async ({ context, panel }) => {
+  const site = await context.newPage();
+  await site.goto('http://a.test/');
+  const ui = panel.page;
+  await panel.send('CLEAR');
+  await openSection(ui, 'rec-start');
+  await ui.locator('#reveal-all').check();
+  await expect(ui.locator('#reveal-secret')).toBeChecked();
+  // Started without this form (another panel, another window): the worker is told directly.
+  await panel.start(site);
+  await expect(ui.locator('#reveal-all')).toBeDisabled();
+  await panel.stop();
+  await expect(ui.locator('#reveal-all')).toBeEnabled();
+  for (const id of ['reveal-all', 'reveal-url', 'reveal-input', 'reveal-secret', 'reveal-text']) await expect(ui.locator(`#${id}`)).not.toBeChecked();
+  expect(await ui.locator('#reveal-all').evaluate((box) => box.indeterminate)).toBe(false);
+});
