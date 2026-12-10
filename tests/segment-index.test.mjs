@@ -165,3 +165,26 @@ test('the best-effort scan reads an index as it reads a payload (the second chec
   leaked.pages[0].url = ['https://intranet.corp.invalid/list'];
   assert.ok(S.finalScan(leaked, { keywords: [], hosts: ['intranet.corp.invalid'] }).length > 0);
 });
+
+test('checkIndex takes only own fields of plain objects: nothing lent by a prototype', () => {
+  const payload = build();
+  const index = X.indexOf(payload, meta);
+  // The whole index lent by a prototype: nothing of it would be saved or scanned.
+  assert.deepEqual(X.checkIndex(Object.create(index), payload), [{ path: '', problem: 'not an object' }]);
+  // One field lent by a prototype, or missing.
+  const lent = Object.assign(Object.create({ hosts: index.hosts }), clone(index));
+  delete lent.hosts;
+  assert.deepEqual(X.checkIndex(lent, payload), [{ path: '', problem: 'not an object' }]);
+  const missing = clone(index);
+  delete missing.hosts;
+  assert.ok(X.checkIndex(missing, payload).some((p) => p.path === 'hosts' && p.problem === 'missing field'));
+  const nested = clone(index);
+  nested.counts = Object.create(index.counts);
+  assert.ok(X.checkIndex(nested, payload).some((p) => p.path === 'counts'));
+  // Keys that are a prototype's names, as JSON.parse makes them, are unknown fields like any other.
+  const proto = JSON.parse(JSON.stringify(index).replace(/^\{/, '{"__proto__":{"x":1},"constructor":1,'));
+  assert.ok(X.checkIndex(proto, payload).some((p) => p.path === '__proto__'));
+  assert.ok(X.checkIndex(proto, payload).some((p) => p.path === 'constructor'));
+  // What passes is what is saved: the same after a JSON round trip.
+  assert.deepEqual(X.checkIndex(JSON.parse(JSON.stringify(index)), payload), []);
+});

@@ -133,13 +133,23 @@
     return problems;
   }
 
+  // A plain object, as JSON.parse and structured clone make one: no prototype of its own to lend a field
+  // that Object.keys, JSON.stringify and the scan would not see.
+  const plain = (v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+    const proto = Object.getPrototypeOf(v);
+    return proto === Object.prototype || proto === null;
+  };
+
   // Equal as JSON values, whatever the order of an object's keys (an index read back from a file or IndexedDB).
+  // Only own fields of plain objects and arrays count: what a prototype lends is never what is saved.
   function same(a, b) {
     if (a === b) return true;
     if (Array.isArray(a) || Array.isArray(b)) {
-      return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => same(v, b[i]));
+      return Array.isArray(a) && Array.isArray(b) && Object.getPrototypeOf(a) === Array.prototype
+        && a.length === b.length && a.every((v, i) => same(v, b[i]));
     }
-    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (!plain(a) || !plain(b)) return false;
     const ka = Object.keys(a);
     const kb = Object.keys(b);
     return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && same(a[k], b[k]));
@@ -151,9 +161,11 @@
    * passed checkPayload already (the caller's): this check takes its fields as they are.
    */
   function checkIndex(index, payload) {
-    if (!index || typeof index !== 'object' || Array.isArray(index)) return [{ path: '', problem: 'not an object' }];
+    if (!plain(index)) return [{ path: '', problem: 'not an object' }];
     const unknown = Object.keys(index).filter((k) => !Object.hasOwn(INDEX_SHAPE, k));
     const problems = unknown.map((k) => ({ path: k, problem: 'unknown field' }));
+    // Every field its own: read through a prototype, a field would pass here and be missing from what is saved.
+    for (const key of Object.keys(INDEX_SHAPE)) if (!Object.hasOwn(index, key)) problems.push({ path: key, problem: 'missing field' });
     if (index.schema !== INDEX_SCHEMA) problems.push({ path: 'schema', problem: 'unknown schema' });
     const meta = { closeReason: index.closeReason, groupId: index.groupId, groupSeq: index.groupSeq };
     problems.push(...closeMetaProblems(meta));
