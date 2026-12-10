@@ -140,7 +140,7 @@
 | X1 | `schema`・`id`・`startedAt`・`endedAt`・`lastUserActivityAt` | `kept`。`schema` は `op-scribe.index/v1`。`id`・`startedAt`・`endedAt` は送信データの `recording` の同じ欄（M2）の写しで、`endedAt` は `null` でない（閉じたセグメントだけ）。`lastUserActivityAt` は、送信データのステップのうち人の操作（`source: user` で、サイドパネルで書いたものでない）の最後の `t` を `startedAt` に足した時刻で、無ければ `null` | 構造（`checkIndex` が送信データから作り直して比べる） | ADR 0008 |
 | X2 | `closeReason`・`groupId`・`groupSeq`（`closeMeta`） | `kept`。worker が決める値だけで、ページの文字を含まない。`closeReason` は `mode-off`・`day`・`no-tabs`・`usage`・`ops`・`duration`・`idle` のどれか、`groupId` は記録の ID と同じ形（`^rec-[a-z0-9-]{1,40}$`）、`groupSeq` は 1 以上 100000 以下の整数 | 構造 | ADR 0008 |
 | X3 | `trimmed`・`counts`・`notes` | `kept`。送信データから数えた値だけ: `trimmed` は M5 の写し（無ければ `null`）、`counts` はステップの数・人の操作の数・タブの番号の最大・ステップの種類（T6）ごとの数、`notes` はメモ・期待結果・NG のステップの番号（`n`） | 構造（作り直して比べる） | ADR 0008 |
-| X4 | `hosts`・`pages` | 送信データの遷移のステップの URL（U1〜U8 で伏せたあとの並び）だけから作る。`hosts` はその並びの先頭の文字列にある origin（別名か、実名を許可したホスト。URL 全体を伏せたものからは作らない）を、W6 のサイトと同じく 1 つの origin の並び（`[origin]`）で持つ、`pages` は遷移ごとに、その URL の並びをそのまま写し、タブの番号と、そのタブの次の遷移までのステップの番号と `t` の範囲を持つ。ページの題名など、送信データに無い文字は持たない | 構造（作り直して比べる）。URL の中身の保証は U・K の行のまま | ADR 0008 |
+| X4 | `hosts`・`pages` | 送信データの遷移のステップの URL（U1〜U8 で伏せたあとの並び）だけから作る。`hosts` はその並びの先頭の文字列にある origin（別名か、実名を許可したホスト。URL 全体を伏せたものからは作らない）を、W6 のサイトと同じく 1 つの origin の並び（`[origin]`）で持つ、`pages` は遷移ごとに、その URL の並びをそのまま写し、タブの番号と、そのタブの次の遷移までのステップの番号と `t` の範囲を持つ（タブの番号の無いステップ（v3・v4 の送信データなど）は、番号 `null` の 1 つのタブのものとして扱う。サイドパネルで書いたものはどのページにも入らない）。ページの題名など、送信データに無い文字は持たない | 構造（作り直して比べる）。URL の中身の保証は U・K の行のまま | ADR 0008 |
 
 ### 出口と受信（E）
 

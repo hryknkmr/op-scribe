@@ -219,3 +219,17 @@ test('a time past what a Date holds is refused by name, never a RangeError', () 
   const edge = { ...rec, steps: [rec.steps[0], { ...rec.steps[1], t: 8.64e15 - at }] };
   assert.equal(X.indexOf(build(edge), meta).lastUserActivityAt, '+275760-09-13T00:00:00.000Z');
 });
+
+test('steps without a tab number (as in a v3 or v4 payload) belong to the page of the one tab', () => {
+  const untabbed = { ...rec, steps: rec.steps.filter((s) => s.tab !== 2).map(({ tab, ...s }) => s) };
+  const payload = build(untabbed);
+  assert.deepEqual(P.checkPayload(payload), []);
+  const index = X.indexOf(payload, meta);
+  // navigate(1) click(2) input(3) memo(4) navigate(5) expectation(6) notice(7): the memo and the expectation are on no page.
+  assert.deepEqual(index.pages.map(({ tab, from, to }) => ({ tab, from, to })), [{ tab: null, from: 1, to: 3 }, { tab: null, from: 5, to: 7 }]);
+  assert.deepEqual(X.checkIndex(index, payload), []);
+  // The same for a payload that says it is v4.
+  const v4 = { ...payload, schema: 'op-scribe.recording/v4', privacy: { ...payload.privacy } };
+  assert.deepEqual(P.checkPayload(v4), []);
+  assert.deepEqual(X.indexOf(v4, meta).pages, index.pages);
+});

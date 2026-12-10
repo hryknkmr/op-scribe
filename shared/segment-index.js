@@ -72,10 +72,14 @@
     return new Date(ms).toISOString();
   }
 
+  // The tab a step happened in. A step without a number (every step of a v3 or v4 payload, which had no
+  // tabs, #40) is in the one tab such a recording has: null.
+  const tabKey = (step) => (Number.isInteger(step.tab) ? step.tab : null);
+
   /**
    * The index of a checked payload and its closeMeta. The pages follow each tab: a navigation opens a page
-   * of its tab, and the steps of that tab after it belong to that page until its next navigation. Steps
-   * without a tab (notes written in the side panel) belong to no page.
+   * of its tab, and the steps of that tab after it belong to that page until its next navigation. Notes
+   * written in the side panel belong to no page.
    */
   function indexOf(payload, closeMeta) {
     const rec = payload.recording;
@@ -92,11 +96,11 @@
         // would read as one text whose parts are joined (runs), to the best-effort scan too.
         const origin = originOf(step.url);
         if (origin && !hosts.some((h) => h[0] === origin)) hosts.push([origin]);
-        const page = { tab: Number.isInteger(step.tab) ? step.tab : null, url: step.url, from: step.n, to: step.n, fromT: step.t, toT: step.t };
+        const page = { tab: tabKey(step), url: step.url, from: step.n, to: step.n, fromT: step.t, toT: step.t };
         pages.push(page);
         openPage.set(page.tab, page);
-      } else if (Number.isInteger(step.tab) && openPage.has(step.tab)) {
-        const page = openPage.get(step.tab);
+      } else if (!D.isPanelNote(step) && openPage.has(tabKey(step))) {
+        const page = openPage.get(tabKey(step));
         page.to = step.n;
         page.toT = step.t;
       }
