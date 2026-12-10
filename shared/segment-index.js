@@ -146,8 +146,11 @@
   function same(a, b) {
     if (a === b) return true;
     if (Array.isArray(a) || Array.isArray(b)) {
-      return Array.isArray(a) && Array.isArray(b) && Object.getPrototypeOf(a) === Array.prototype
-        && a.length === b.length && a.every((v, i) => same(v, b[i]));
+      // Every index its own and nothing else (no hole, which every() would skip, and no named field).
+      const dense = (v) => Array.isArray(v) && Object.getPrototypeOf(v) === Array.prototype && Object.keys(v).length === v.length;
+      if (!dense(a) || !dense(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i += 1) if (!same(a[i], b[i])) return false;
+      return true;
     }
     if (!plain(a) || !plain(b)) return false;
     const ka = Object.keys(a);

@@ -188,3 +188,20 @@ test('checkIndex takes only own fields of plain objects: nothing lent by a proto
   // What passes is what is saved: the same after a JSON round trip.
   assert.deepEqual(X.checkIndex(JSON.parse(JSON.stringify(index)), payload), []);
 });
+
+test('checkIndex takes only dense arrays: no hole, no named field', () => {
+  const payload = build();
+  const index = X.indexOf(payload, meta);
+  const cases = [
+    ['hosts', (i) => { i.hosts = new Array(index.hosts.length); }],
+    ['pages', (i) => { i.pages = new Array(index.pages.length); }],
+    ['pages', (i) => { i.pages[0].url = new Array(i.pages[0].url.length); }],
+    ['notes', (i) => { i.notes.memos = new Array(index.notes.memos.length); }],
+    ['hosts', (i) => { i.hosts.extra = 'https://intranet.corp.invalid'; }]
+  ];
+  for (const [path, change] of cases) {
+    const forged = clone(index);
+    change(forged);
+    assert.ok(X.checkIndex(forged, payload).some((p) => p.path === path), `${path} not refused`);
+  }
+});
