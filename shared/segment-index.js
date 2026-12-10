@@ -1,0 +1,172 @@
+/**
+ * op-scribe - the index of one closed segment of always-on recording (ADR 0008, section 6).
+ *
+ * An index is made by indexOf from two things only: a payload that passed the exit checks
+ * (shared/payload.js checkPayload and the best-effort scan), and closeMeta, the three values the
+ * worker decides when it closes a segment (closeReason, groupId, groupSeq). Nothing comes from the
+ * recording as the browser holds it or from a raw value: every text and URL in an index is one the
+ * payload already carries, as the same runs.
+ *
+ * checkIndex is the structural check of an index at its exits, in place of checkPayload (ADR 0008,
+ * AGENTS.md). Like checkPayload it never calls shared/sanitize.js: it checks the shape of closeMeta and
+ * then makes the index again from the payload, and anything that differs is refused. So an index can
+ * hold nothing its payload does not.
+ *
+ * Classic script for the same reasons as shared/sanitize.js.
+ */
+(function (root) {
+  'use strict';
+
+  const D = root.OpScribeDescribe || require('./describe.js');
+
+  const INDEX_SCHEMA = 'op-scribe.index/v1';
+  // The values of closeReason, in the order one wins when several hold at once (ADR 0008, section 1).
+  const CLOSE_REASONS = Object.freeze(['mode-off', 'day', 'no-tabs', 'usage', 'ops', 'duration', 'idle']);
+  // The same form as a recording's id (shared/payload.js, row M2): the worker makes both with one function.
+  const GROUP_ID = /^rec-[a-z0-9-]{1,40}$/;
+  // A group closes 60 minutes in by default (ADR 0008, section 2); far more segments than that is a bug.
+  const GROUP_SEQ_MAX = 100000;
+  const STEP_TYPES = Object.freeze(['navigate', 'click', 'input', 'select', 'check', 'upload', 'key', 'tool', 'note', 'notice']);
+
+  /**
+   * Every field of an index with the row of ADR 0003 that decides it (X1-X4), for the test that ties
+   * the two together as shapeRows does for the payload. The fields and their order are those indexOf writes.
+   */
+  const INDEX_SHAPE = Object.freeze({
+    schema: 'X1',
+    id: 'X1',
+    startedAt: 'X1',
+    endedAt: 'X1',
+    lastUserActivityAt: 'X1',
+    closeReason: 'X2',
+    groupId: 'X2',
+    groupSeq: 'X2',
+    trimmed: 'X3',
+    hosts: 'X4',
+    pages: 'X4',
+    counts: 'X3',
+    notes: 'X3'
+  });
+  const indexRows = () => Object.entries(INDEX_SHAPE).map(([path, row]) => ({ path, row }));
+
+  // A step a person did on a page: from a trusted event, and not written in the side panel (ADR 0008, section 1).
+  const isHumanOp = (step) => step.source === 'user' && !D.isPanelNote(step);
+  // As shared/describe.js decides them: a panel note without a kind is an expectation; with one, a memo.
+  const isExpectation = (step) => step.type === 'note' && !step.kind && step.source === 'user';
+  const isMemo = (step) => D.isPanelNote(step) && !!step.kind;
+
+  /** The origin a URL's runs start with, or '' when its host is not plain text there (a URL masked whole). */
+  function originOf(runs) {
+    if (!Array.isArray(runs) || typeof runs[0] !== 'string') return '';
+    const m = /^(https?:\/\/[^/?#\s]+)/i.exec(runs[0]);
+    if (!m) return '';
+    try { return new URL(m[1]).origin; } catch { return ''; }
+  }
+
+  const isoAt = (startedAt, t) => new Date(Date.parse(startedAt) + t).toISOString();
+
+  /**
+   * The index of a checked payload and its closeMeta. The pages follow each tab: a navigation opens a page
+   * of its tab, and the steps of that tab after it belong to that page until its next navigation. Steps
+   * without a tab (notes written in the side panel) belong to no page.
+   */
+  function indexOf(payload, closeMeta) {
+    const rec = payload.recording;
+    const steps = rec.steps || [];
+    const human = steps.filter(isHumanOp);
+    const last = human.length ? human[human.length - 1] : null;
+
+    const hosts = [];
+    const pages = [];
+    const openPage = new Map();
+    for (const step of steps) {
+      if (step.type === 'navigate' && Array.isArray(step.url)) {
+        // Each host as runs of one origin, as the payload holds a WebMCP site (W6): a list of plain strings
+        // would read as one text whose parts are joined (runs), to the best-effort scan too.
+        const origin = originOf(step.url);
+        if (origin && !hosts.some((h) => h[0] === origin)) hosts.push([origin]);
+        const page = { tab: Number.isInteger(step.tab) ? step.tab : null, url: step.url, from: step.n, to: step.n, fromT: step.t, toT: step.t };
+        pages.push(page);
+        openPage.set(page.tab, page);
+      } else if (Number.isInteger(step.tab) && openPage.has(step.tab)) {
+        const page = openPage.get(step.tab);
+        page.to = step.n;
+        page.toT = step.t;
+      }
+    }
+
+    const byType = {};
+    for (const type of STEP_TYPES) {
+      const count = steps.filter((s) => s.type === type).length;
+      if (count) byType[type] = count;
+    }
+    const tabs = steps.reduce((max, s) => (Number.isInteger(s.tab) && s.tab > max ? s.tab : max), 0);
+
+    return {
+      schema: INDEX_SCHEMA,
+      id: rec.id,
+      startedAt: rec.startedAt,
+      endedAt: rec.endedAt,
+      lastUserActivityAt: last ? isoAt(rec.startedAt, last.t) : null,
+      closeReason: closeMeta.closeReason,
+      groupId: closeMeta.groupId,
+      groupSeq: closeMeta.groupSeq,
+      trimmed: rec.trimmed || null,
+      hosts,
+      pages,
+      counts: { steps: steps.length, human: human.length, tabs, byType },
+      notes: {
+        memos: steps.filter(isMemo).map((s) => s.n),
+        expectations: steps.filter(isExpectation).map((s) => s.n),
+        ng: steps.filter((s) => isExpectation(s) && s.verdict === 'ng').map((s) => s.n)
+      }
+    };
+  }
+
+  /** Why closeMeta is not three values the worker decides, as problems ({ path, problem }). */
+  function closeMetaProblems(meta) {
+    const problems = [];
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return [{ path: 'closeMeta', problem: 'not an object' }];
+    if (!CLOSE_REASONS.includes(meta.closeReason)) problems.push({ path: 'closeReason', problem: 'not a close reason' });
+    if (typeof meta.groupId !== 'string' || !GROUP_ID.test(meta.groupId)) problems.push({ path: 'groupId', problem: 'not a group id' });
+    if (!Number.isInteger(meta.groupSeq) || meta.groupSeq < 1 || meta.groupSeq > GROUP_SEQ_MAX) problems.push({ path: 'groupSeq', problem: 'not a sequence number' });
+    return problems;
+  }
+
+  // Equal as JSON values, whatever the order of an object's keys (an index read back from a file or IndexedDB).
+  function same(a, b) {
+    if (a === b) return true;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => same(v, b[i]));
+    }
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && same(a[k], b[k]));
+  }
+
+  /**
+   * The structural check of an index against the payload it was made from (row X1-X4, E1): [] when the
+   * index is exactly indexOf(payload, its own closeMeta), else the problems. The payload itself must have
+   * passed checkPayload already (the caller's): this check takes its fields as they are.
+   */
+  function checkIndex(index, payload) {
+    if (!index || typeof index !== 'object' || Array.isArray(index)) return [{ path: '', problem: 'not an object' }];
+    const unknown = Object.keys(index).filter((k) => !Object.hasOwn(INDEX_SHAPE, k));
+    const problems = unknown.map((k) => ({ path: k, problem: 'unknown field' }));
+    if (index.schema !== INDEX_SCHEMA) problems.push({ path: 'schema', problem: 'unknown schema' });
+    const meta = { closeReason: index.closeReason, groupId: index.groupId, groupSeq: index.groupSeq };
+    problems.push(...closeMetaProblems(meta));
+    if (problems.length) return problems;
+    if (!payload?.recording?.endedAt) return [{ path: 'endedAt', problem: 'segment not closed' }];
+    const expected = indexOf(payload, meta);
+    for (const key of Object.keys(INDEX_SHAPE)) {
+      if (!same(index[key], expected[key])) problems.push({ path: key, problem: 'differs from the payload' });
+    }
+    return problems;
+  }
+
+  const api = { INDEX_SCHEMA, INDEX_SHAPE, CLOSE_REASONS, indexRows, indexOf, closeMetaProblems, checkIndex, isHumanOp };
+  root.OpScribeSegmentIndex = api;
+  if (typeof module === 'object' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
