@@ -205,3 +205,17 @@ test('checkIndex takes only dense arrays: no hole, no named field', () => {
     assert.ok(X.checkIndex(forged, payload).some((p) => p.path === path), `${path} not refused`);
   }
 });
+
+test('a time past what a Date holds is refused by name, never a RangeError', () => {
+  for (const t of [1e300, Number.MAX_SAFE_INTEGER]) {
+    const far = { ...rec, steps: [rec.steps[0], { ...rec.steps[1], t }] };
+    const payload = build(far);
+    assert.deepEqual(P.checkPayload(payload), [], 'checkPayload bounds t below only');
+    assert.throws(() => X.indexOf(payload, meta), { message: X.UNINDEXABLE });
+    const index = { ...X.indexOf(build(), meta), id: payload.recording.id };
+    assert.deepEqual(X.checkIndex(index, payload), [{ path: 'lastUserActivityAt', problem: 'payload cannot be indexed' }]);
+  }
+  // At the edge a Date still holds, the index is made.
+  const edge = { ...rec, steps: [rec.steps[0], { ...rec.steps[1], t: 8.64e15 - at }] };
+  assert.equal(X.indexOf(build(edge), meta).lastUserActivityAt, '+275760-09-13T00:00:00.000Z');
+});

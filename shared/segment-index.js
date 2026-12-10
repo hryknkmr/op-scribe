@@ -63,7 +63,14 @@
     try { return new URL(m[1]).origin; } catch { return ''; }
   }
 
-  const isoAt = (startedAt, t) => new Date(Date.parse(startedAt) + t).toISOString();
+  // A step's time as an ISO date. checkPayload bounds t below only, so a t past what a Date holds is refused
+  // here by name (UNINDEXABLE), never a RangeError from toISOString: the worker keeps such a segment (ADR 0008, 4.).
+  const UNINDEXABLE = 'UNINDEXABLE';
+  function isoAt(startedAt, t) {
+    const ms = Date.parse(startedAt) + t;
+    if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) throw new Error(UNINDEXABLE);
+    return new Date(ms).toISOString();
+  }
 
   /**
    * The index of a checked payload and its closeMeta. The pages follow each tab: a navigation opens a page
@@ -174,14 +181,20 @@
     problems.push(...closeMetaProblems(meta));
     if (problems.length) return problems;
     if (!payload?.recording?.endedAt) return [{ path: 'endedAt', problem: 'segment not closed' }];
-    const expected = indexOf(payload, meta);
+    let expected;
+    try {
+      expected = indexOf(payload, meta);
+    } catch (error) {
+      if (error?.message === UNINDEXABLE) return [{ path: 'lastUserActivityAt', problem: 'payload cannot be indexed' }];
+      throw error;
+    }
     for (const key of Object.keys(INDEX_SHAPE)) {
       if (!same(index[key], expected[key])) problems.push({ path: key, problem: 'differs from the payload' });
     }
     return problems;
   }
 
-  const api = { INDEX_SCHEMA, INDEX_SHAPE, CLOSE_REASONS, indexRows, indexOf, closeMetaProblems, checkIndex, isHumanOp };
+  const api = { UNINDEXABLE, INDEX_SCHEMA, INDEX_SHAPE, CLOSE_REASONS, indexRows, indexOf, closeMetaProblems, checkIndex, isHumanOp };
   root.OpScribeSegmentIndex = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
