@@ -131,6 +131,17 @@
 | --- | --- | --- | --- | --- |
 | R1 | `privacy.reveal`（v6） | 記録の開始で操作者が選んだ対象（`url`・`input`・`secret`・`text`）の一覧。何も選んでいなければ欄が無く、あれば空でなく、重複なく `url`・`input`・`secret`・`text` の順。選んだ対象は standard のステップでだけ伏せずに残る（`commercial` のステップと商用環境のホストでは今の規則のまま）。`checkPayload` はこの一覧だけを文脈にして、選んだ対象の位置でだけ E2 を緩める: `secret` は secret の欄の `kept`、`input` は個人情報の欄の `kept` と範囲の外の数値、`url` は伏せずに残した URL（伏せた箇所は登録語の `[[masked]]` だけで、クエリとフラグメントはページのまま）も受け付ける（今までの伏せた形も受け付ける。standard のステップでも、URL 自身のホストが商用環境のホストなら今までどおり伏せた形になり、送信データにはその一覧が無いので `checkPayload` では見分けられないため。伏せた形は伏せていない値を含まない）。出口の検査（E6）は位置ごとに除外する。`privacy.reveal` のある送信データは `on-device-ai` の再現手順を持たず、送信しない: 拡張は送らず（パネルが 3 か所で確かめる）、受信サーバは記録の中身を処理する前に拒否する。保存とコピーだけで、そのとき「伏せずに記録した値を含みます」と出す。v3〜v5 の送信データにこの欄があれば、知らない欄として止める | 構造 | ② |
 
+### 常時記録の索引（X、ADR 0008）
+
+常時記録の閉じたセグメントごとの索引（`shared/segment-index.js`）。送信データとは別の形で、IndexedDB とフォルダ（`*.index.json`）に置く。作るのは `indexOf(payload, closeMeta)` だけで、出口の検査を通った送信データと、worker が閉じたときに決める 3 つの値（`closeMeta`）のほかは読まない。出口では `checkPayload` の代わりに `checkIndex`（`shared/sanitize.js` を使わない）と、`finalScan` の両方を通す（AGENTS.md）。
+
+| ID | 欄 | 扱い | 強さ | 実装 |
+| --- | --- | --- | --- | --- |
+| X1 | `schema`・`id`・`startedAt`・`endedAt`・`lastUserActivityAt` | `kept`。`schema` は `op-scribe.index/v1`。`id`・`startedAt`・`endedAt` は送信データの `recording` の同じ欄（M2）の写しで、`endedAt` は `null` でない（閉じたセグメントだけ）。`lastUserActivityAt` は、送信データのステップのうち人の操作（`source: user` で、サイドパネルで書いたものでない）の最後の `t` を `startedAt` に足した時刻で、無ければ `null` | 構造（`checkIndex` が送信データから作り直して比べる） | ADR 0008 |
+| X2 | `closeReason`・`groupId`・`groupSeq`（`closeMeta`） | `kept`。worker が決める値だけで、ページの文字を含まない。`closeReason` は `mode-off`・`day`・`no-tabs`・`usage`・`ops`・`duration`・`idle` のどれか、`groupId` は記録の ID と同じ形（`^rec-[a-z0-9-]{1,40}$`）、`groupSeq` は 1 以上 100000 以下の整数 | 構造 | ADR 0008 |
+| X3 | `trimmed`・`counts`・`notes` | `kept`。送信データから数えた値だけ: `trimmed` は M5 の写し（無ければ `null`）、`counts` はステップの数・人の操作の数・タブの番号の最大・ステップの種類（T6）ごとの数、`notes` はメモ・期待結果・NG のステップの番号（`n`） | 構造（作り直して比べる） | ADR 0008 |
+| X4 | `hosts`・`pages` | 送信データの遷移のステップの URL（U1〜U8 で伏せたあとの並び）だけから作る。`hosts` はその並びの先頭の文字列にある origin（別名か、実名を許可したホスト。URL 全体を伏せたものからは作らない）を、W6 のサイトと同じく 1 つの origin の並び（`[origin]`）で持つ、`pages` は遷移ごとに、その URL の並びをそのまま写し、タブの番号と、そのタブの次の遷移までのステップの番号と `t` の範囲を持つ（タブの番号の無いステップ（v3・v4 の送信データなど）は、番号 `null` の 1 つのタブのものとして扱う。サイドパネルで書いたものはどのページにも入らない）。ページの題名など、送信データに無い文字は持たない | 構造（作り直して比べる）。URL の中身の保証は U・K の行のまま | ADR 0008 |
+
 ### 出口と受信（E）
 
 | ID | 経路 | 扱い | 強さ | 実装 |
