@@ -154,8 +154,10 @@
 
   // Equal as JSON values, whatever the order of an object's keys (an index read back from a file or IndexedDB).
   // Only own fields of plain objects and arrays count: what a prototype lends is never what is saved.
+  // An object or array is checked even when both sides are the same one: indexOf hands on the payload's own
+  // URL runs and trimmed, so identity would let their named fields or prototypes past the check.
   function same(a, b) {
-    if (a === b) return true;
+    if (a === null || typeof a !== 'object') return a === b;
     if (Array.isArray(a) || Array.isArray(b)) {
       // Every index its own and nothing else (no hole, which every() would skip, and no named field).
       const dense = (v) => Array.isArray(v) && Object.getPrototypeOf(v) === Array.prototype && Object.keys(v).length === v.length;

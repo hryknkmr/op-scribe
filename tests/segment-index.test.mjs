@@ -233,3 +233,26 @@ test('steps without a tab number (as in a v3 or v4 payload) belong to the page o
   assert.deepEqual(P.checkPayload(v4), []);
   assert.deepEqual(X.indexOf(v4, meta).pages, index.pages);
 });
+
+test('checkIndex looks inside the payload URL runs it is handed, never only at their identity', () => {
+  const payload = build();
+  const url = () => payload.recording.steps.find((s) => s.type === 'navigate').url;
+  const original = url().slice();
+  const cases = [
+    ['named field', (u) => { u.extra = 'https://intranet.corp.invalid'; }],
+    ['prototype', (u) => { Object.setPrototypeOf(u, Object.create(Array.prototype)); }],
+    ['lent redaction', (u) => { u.push(Object.create({ redacted: 'id' })); }]
+  ];
+  for (const [name, change] of cases) {
+    const step = payload.recording.steps.find((s) => s.type === 'navigate');
+    step.url = original.slice();
+    change(step.url);
+    const index = X.indexOf(payload, meta);
+    assert.ok(X.checkIndex(index, payload).some((p) => p.path === 'pages'), `${name} not refused`);
+  }
+  // An index of a payload with plain URL runs still passes, and after a JSON round trip too.
+  payload.recording.steps.find((s) => s.type === 'navigate').url = original.slice();
+  assert.deepEqual(X.checkIndex(X.indexOf(payload, meta), payload), []);
+  assert.deepEqual(X.checkIndex(clone(X.indexOf(payload, meta)), clone(payload)), []);
+  assert.equal(url().length, original.length);
+});
